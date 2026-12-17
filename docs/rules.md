@@ -1,0 +1,54 @@
+# Lint Rules Reference
+
+`alterlife-lint` ships two profiles:
+
+- **`strict` (default)**: Safety, hygiene, size, complexity, and naming rules fail the build (`error`), while advisory file-level hints (`max-file-lines`, `max-comment-ratio`) warn.
+- **`standard`**: Core correctness, safety, and hygiene rules remain `error`; size, complexity, debug print, and identifier-hygiene rules downgrade to `warn`.
+
+Test paths (`tests/`, `*.test.*`, `*.spec.*`, `test_*`) and Rust `#[cfg(test)]` modules are exempt from complexity, size, `no-unsafe`, `no-unwrap`, `no-else-after-return`, `no-redundant-boolean`, `no-debug-print`, `vague-function-name`, `boolean-predicate-name`, `vague-identifier`, and `single-letter-id` checks, while still enforcing `syntax`, `ascii`, `no-todo`, `section-divider-comment`, `no-commented-code`, `transition-identifier`, and `gof-pattern-name`.
+
+---
+
+## 1. Core Correctness & Safety
+
+| Rule | Strict | Standard | Applies When |
+|---|---|---|---|
+| `syntax` | `error` | `error` | Tree-sitter reports `ERROR` / missing syntax nodes |
+| `ascii` | `error` | `error` | Non-ASCII byte found (`.md` allows Unicode arrows, box-drawing, block elements, geometric shapes, dingbats, Braille, emoji, and variation selectors) |
+| `skill-frontmatter` | `error` | `error` | `SKILL.md` is missing `---` YAML frontmatter or `name:` / `description:` keys |
+| `no-unsafe` | `error` | `error` | Rust `unsafe { ... }` block or `unsafe fn` outside tests |
+| `no-unwrap` | `error` | `error` | `.unwrap()` call expression in Rust outside tests |
+| `no-todo` | `error` | `error` | `TODO` or `FIXME` whole word inside comments |
+| `section-divider-comment` | `error` | `error` | Comment banners starting with `---` or `===` (length >= 6) |
+
+---
+
+## 2. Terseness & Control-Flow Discipline
+
+| Rule | Strict | Standard | Default Limit | Details |
+|---|---|---|---|---|
+| `max-file-lines` | `warn` | `warn` | `500` | Non-blank lines per code file (exempt in test paths) |
+| `max-function-lines` | `error` | `warn` | `50` | Active non-blank, non-comment body lines per function |
+| `max-statements` | `error` | `warn` | `20` | Statement nodes inside function body (stops at nested function/closure/lambda boundaries) |
+| `max-complexity` | `error` | `warn` | `7` | `1 + decision branches` (`if`, `elif_clause`, loops, `match_arm`, `switch_case`, `catch`/`except`, ternaries, `&&`/`||`/`??`/Python boolean ops) |
+| `max-nesting` | `error` | `warn` | `3` | Maximum nested control-flow block depth inside a function |
+| `max-params` | `error` | `warn` | `4` | Parameter count excluding Rust `self` and Python `self`/`cls` |
+| `max-returns` | `error` | `warn` | `4` | Explicit `return` statements/expressions per function |
+| `max-comment-ratio` | `warn` | `warn` | `15%` | Comment lines vs non-blank lines (checked when >= 20 active lines) |
+| `no-else-after-return` | `error` | `warn` | -- | `else` branch following an early exit (`return`/`throw`/`raise`/`break`/`continue`); exempts Rust value-producing or tail `if` expressions |
+| `no-redundant-boolean` | `error` | `warn` | -- | Comparisons directly against boolean literals (`== true`, `=== false`, `!= True`, etc.) |
+| `no-commented-code` | `error` | `warn` | -- | Comments whose trimmed content starts with code keywords (`fn `, `def `, `const `, `if (`, etc.) or ends with `{` / `;` containing `(` |
+| `no-debug-print` | `error` | `warn` | -- | Rust `dbg!(...)`, JS/TS `console.log(...)`, or Python `print(...)` outside tests |
+
+---
+
+## 3. Naming Hygiene
+
+| Rule | Strict | Standard | Details |
+|---|---|---|---|
+| `vague-function-name` | `error` | `warn` | Flags generic filler function names (`handle*`, `process*`, `manage*`, `do_*` / `doX*`, `helper*`, `util*`, `misc*`) unless allowlisted |
+| `boolean-predicate-name` | `error` | `warn` | Functions with explicit `-> bool` or `: boolean` return annotations must start with a word-bounded predicate (`is`, `has`, `can`, `should`, `needs`, `allows`, `contains`, `matches`, `supports`, `exists`, `equals`, `starts`, `ends`, `validate`, `check`, `verify`, `test`, `in`, `looks`) |
+| `transition-identifier` | `error` | `error` | Binding identifiers prefixed with patch/migration markers (`old_`, `v2_`, `temp_`, `tmp_`, `legacy_`, `compat_`, `patch_`) |
+| `gof-pattern-name` | `error` | `error` | Binding or type identifiers ending in `Factory`, `Strategy`, `Adapter`, `Manager`, or `Helper` |
+| `vague-identifier` | `error` | `warn` | Binding identifiers matching vague placeholders (`data`, `result`, `item`, `val`, `tmp`, `obj`, `info`, `stuff`, `misc`, `ret`, `res`, `arr`, `str`, `num`, `cb`, `el`, `mgr`) outside tests |
+| `single-letter-id` | `error` | `warn` | 1-letter binding identifiers outside `for` loops unless in `a, b, x, y, z, m, p, u, _` |

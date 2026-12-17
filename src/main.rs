@@ -1,0 +1,141 @@
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+use crate::config::Profile;
+
+mod config;
+mod index;
+mod languages;
+mod lint;
+mod walker;
+
+#[derive(Parser)]
+#[command(
+    name = "alterlife-lint",
+    version,
+    about = "Native Tree-sitter AST indexer and deterministic polyglot linter"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum IndexFormat {
+    Json,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum LintFormat {
+    Text,
+    Json,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    Index {
+        #[arg(long, value_enum, default_value_t = IndexFormat::Json)]
+        format: IndexFormat,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    Lint {
+        #[arg(long, value_enum, default_value_t = LintFormat::Text)]
+        format: LintFormat,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        profile: Option<Profile>,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Index {
+            format: IndexFormat::Json,
+            paths,
+        } => run_index_command(&paths),
+        Commands::Lint {
+            format,
+            config: config_path,
+            profile,
+            paths,
+        } => run_lint_command(format, config_path.as_deref(), profile, &paths),
+    }
+}
+
+fn run_index_command(paths: &[PathBuf]) -> ExitCode {
+    match index::run_index(paths) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("Error indexing paths: {err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_lint_command(
+    format: LintFormat,
+    config_path: Option<&Path>,
+    profile: Option<Profile>,
+    paths: &[PathBuf],
+) -> ExitCode {
+    match lint::run_lint(paths, config_path, profile) {
+        Ok(report) => print_lint_report(format, &report),
+        Err(err) => {
+            eprintln!("Error running lint: {err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_lint_report(format: LintFormat, report: &lint::LintReport) -> ExitCode {
+    if format == LintFormat::Json {
+        return print_json_report(report);
+    }
+    print_text_report(report);
+    if report.has_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn print_json_report(report: &lint::LintReport) -> ExitCode {
+    match serde_json::to_string_pretty(&report.diagnostics) {
+        Ok(json) => {
+            println!("{json}");
+            if report.has_errors() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(err) => {
+            eprintln!("Error serializing lint report: {err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_text_report(report: &lint::LintReport) {
+    for diag in &report.diagnostics {
+        eprintln!(
+            "{}:{}:{}: [{}] {} ({})",
+            diag.path,
+            diag.line,
+            diag.column,
+            diag.rule,
+            diag.message,
+            diag.severity.as_str()
+        );
+    }
+}
