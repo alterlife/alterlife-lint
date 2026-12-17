@@ -2,6 +2,7 @@ pub mod complexity;
 pub mod hygiene;
 pub mod naming;
 pub mod text;
+pub mod unused;
 
 use std::fs;
 use std::io;
@@ -11,9 +12,10 @@ use serde::Serialize;
 use tree_sitter::Node;
 
 use crate::config::{LintConfig, Profile, Severity};
+use crate::languages::markup::is_markup_extension;
 use crate::languages::{
-    analyzer_for, is_supported_code_file, parse_source, path_extension, resolve_source_units,
-    Analyzer,
+    analyzer_for, is_comment_kind, is_supported_code_file, parse_source, path_extension,
+    resolve_source_units, Analyzer,
 };
 use crate::walker::collect_target_files;
 
@@ -125,17 +127,19 @@ fn lint_file(
 
 fn lint_code_units(content: &str, path: &Path, session: &mut LintSession<'_>) {
     let in_tests = is_test_path(path);
+    let is_embedded = is_markup_extension(&path_extension(path));
     if !in_tests {
         text::check_file_line_limit(content, session);
     }
     for unit in resolve_source_units(path, content) {
-        lint_source_unit(&unit, in_tests, session);
+        lint_source_unit(&unit, in_tests, is_embedded, session);
     }
 }
 
 fn lint_source_unit(
     unit: &crate::languages::SourceUnit,
     in_tests: bool,
+    is_embedded: bool,
     session: &mut LintSession<'_>,
 ) {
     let analyzer = analyzer_for(unit.kind);
@@ -163,6 +167,9 @@ fn lint_source_unit(
     };
     let mut comment_lines = 0usize;
     walk_ast(root, &ast_ctx, session, &mut comment_lines);
+    if !is_embedded {
+        unused::check_file_unused(root, &ast_ctx, session);
+    }
     if !in_tests {
         hygiene::check_comment_ratio(&unit.code, comment_lines, unit.line_offset, session);
     }
@@ -184,7 +191,7 @@ fn walk_ast(
         line: node.start_position().row + 1 + scoped_ctx.line_offset,
         column: node.start_position().column + 1,
     };
-    if is_comment_node(node.kind()) {
+    if is_comment_kind(node.kind()) {
         *comment_lines += node.end_position().row - node.start_position().row + 1;
         hygiene::check_comment(node, &scoped_ctx, pos, session);
         return;
@@ -209,17 +216,17 @@ fn inspect_non_comment_node(
         }
     }
     hygiene::check_terse_patterns(node, ast_ctx, pos, session);
+    if syntax.is_block(node.kind()) {
+        unused::check_unreachable_in_block(node, ast_ctx, session);
+    }
     if syntax.is_function(node.kind()) {
         complexity::check_function_limits(node, ast_ctx, pos, session);
         naming::check_function_name(node, ast_ctx, session);
+        unused::check_unused_locals(node, ast_ctx, session);
     }
     if naming::is_binding_identifier_node(node, ast_ctx.analyzer) {
         naming::check_binding_identifier(node, ast_ctx, pos, session);
     }
-}
-
-fn is_comment_node(kind: &str) -> bool {
-    matches!(kind, "line_comment" | "block_comment" | "comment")
 }
 
 fn is_test_path(path: &Path) -> bool {

@@ -5,7 +5,7 @@
 - **`strict` (default)**: Safety, hygiene, size, complexity, and naming rules fail the build (`error`), while advisory file-level hints (`max-file-lines`, `max-comment-ratio`) warn.
 - **`standard`**: Core correctness, safety, and hygiene rules remain `error`; size, complexity, debug print, and identifier-hygiene rules downgrade to `warn`.
 
-Test paths (`tests/`, `tests.rs`, `*_test.rs`, `*_test.py`, `*.test.*`, `*.spec.*`, `test_*`) and Rust `#[cfg(test)]` modules enforce size, complexity, parameter/return limits, `no-else-after-return`, `no-redundant-boolean`, `ticket-test-name`, `syntax`, `ascii`, `no-todo`, `section-divider-comment`, `no-commented-code`, `transition-identifier`, and `gof-pattern-name`, while exempting `no-unsafe`, `no-unwrap`, `no-debug-print`, `vague-function-name`, `boolean-predicate-name`, `vague-identifier`, `single-letter-id`, `max-file-lines`, and `max-comment-ratio`.
+Test paths (`tests/`, `tests.rs`, `*_test.rs`, `*_test.py`, `*.test.*`, `*.spec.*`, `test_*`) and Rust `#[cfg(test)]` modules enforce size, complexity, parameter/return limits, `unreachable-code`, `unused-local`, `unused-import`, `no-else-after-return`, `no-redundant-boolean`, `ticket-test-name`, `syntax`, `ascii`, `no-todo`, `section-divider-comment`, `no-commented-code`, `transition-identifier`, and `gof-pattern-name`, while exempting `unused-private-fn`, `no-unsafe`, `no-unwrap`, `no-debug-print`, `vague-function-name`, `boolean-predicate-name`, `vague-identifier`, `single-letter-id`, `max-file-lines`, and `max-comment-ratio`.
 
 ---
 
@@ -39,6 +39,10 @@ Test paths (`tests/`, `tests.rs`, `*_test.rs`, `*_test.py`, `*.test.*`, `*.spec.
 | `no-redundant-boolean` | `error` | `warn` | -- | Comparisons directly against boolean literals (`== true`, `=== false`, `!= True`, etc.) |
 | `no-commented-code` | `error` | `warn` | -- | Comments whose trimmed content starts with code keywords (`fn `, `def `, `const `, `if (`, etc.) or ends with `{` / `;` containing `(` |
 | `no-debug-print` | `error` | `warn` | -- | Rust `dbg!(...)`, JS/TS `console.log(...)`, or Python `print(...)` outside tests |
+| `unreachable-code` | `error` | `warn` | -- | Executable statements following an unconditional exit (`return`/`throw`/`raise`/`break`/`continue`) in the same block |
+| `unused-local` | `error` | `warn` | -- | Unreferenced function-local variables and non-`_` parameters |
+| `unused-import` | `error` | `warn` | -- | Unreferenced explicit TS/JS/Python imports outside `__init__.py` and embedded template scripts |
+| `unused-private-fn` | `error` | `warn` | -- | Unreferenced file-private functions outside tests and embedded markup |
 
 ---
 

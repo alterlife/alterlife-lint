@@ -1,11 +1,12 @@
 mod checks;
 mod extract;
+mod unused;
 
 use tree_sitter::{Language, Node};
 
 use crate::index::IndexSink;
 
-use super::{Analyzer, SyntaxKinds};
+use super::{Analyzer, BindingSite, ImportBinding, SyntaxKinds};
 
 /// Python language analyzer exposing the `Analyzer` interface and syntax taxonomy.
 pub struct Python;
@@ -80,5 +81,21 @@ impl Analyzer for Python {
 
     fn is_line_comment(&self, trimmed: &str) -> bool {
         trimmed.starts_with('#') || trimmed.starts_with("//")
+    }
+
+    fn is_non_value_ref(&self, node: Node<'_>, parent: Node<'_>) -> bool {
+        unused::is_non_value_ref(node, parent)
+    }
+
+    fn collect_local_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_local_bindings(fn_node, bytes)
+    }
+
+    fn collect_import_bindings(&self, root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {
+        unused::collect_import_bindings(root, bytes)
+    }
+
+    fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_private_functions(root, bytes)
     }
 }

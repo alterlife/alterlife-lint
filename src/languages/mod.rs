@@ -27,6 +27,38 @@ pub struct SourceUnit {
     pub line_offset: usize,
 }
 
+/// Declared identifier or file-private function checked for zero references in scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingSite {
+    pub node_id: usize,
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Imported symbol binding with its owning import statement ID excluded from usage scans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportBinding {
+    pub import_node_id: usize,
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+pub fn make_binding_site(node: Node<'_>, bytes: &[u8]) -> Option<BindingSite> {
+    let name = node.utf8_text(bytes).ok()?.to_string();
+    Some(BindingSite {
+        node_id: node.id(),
+        name,
+        line: node.start_position().row + 1,
+        column: node.start_position().column + 1,
+    })
+}
+
+pub fn is_comment_kind(kind: &str) -> bool {
+    matches!(kind, "line_comment" | "block_comment" | "comment")
+}
+
 /// Declarative per-grammar AST node taxonomy consumed by complexity and hygiene passes.
 pub struct SyntaxKinds {
     pub functions: &'static [&'static str],
@@ -118,6 +150,30 @@ pub trait Analyzer: Sync {
 
     fn is_line_comment(&self, trimmed: &str) -> bool {
         trimmed.starts_with("//")
+    }
+
+    fn is_hoisted_decl(&self, _node: Node<'_>) -> bool {
+        false
+    }
+
+    fn is_non_value_ref(&self, _node: Node<'_>, _parent: Node<'_>) -> bool {
+        false
+    }
+
+    fn has_format_string_refs(&self) -> bool {
+        false
+    }
+
+    fn collect_local_bindings(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
+    }
+
+    fn collect_import_bindings(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<ImportBinding> {
+        Vec::new()
+    }
+
+    fn collect_private_functions(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
     }
 }
 

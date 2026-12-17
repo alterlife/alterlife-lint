@@ -104,6 +104,10 @@ const STRICT_QUALITY_RULES: &[&str] = &[
     "boolean-predicate-name",
     "ticket-test-name",
     "single-letter-id",
+    "unreachable-code",
+    "unused-local",
+    "unused-import",
+    "unused-private-fn",
 ];
 
 const ADVISORY_RULES: &[&str] = &["max-file-lines", "max-comment-ratio"];

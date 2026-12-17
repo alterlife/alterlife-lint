@@ -1,11 +1,12 @@
 mod checks;
 mod extract;
+mod unused;
 
 use tree_sitter::{Language, Node};
 
 use crate::index::IndexSink;
 
-use super::{Analyzer, SyntaxKinds};
+use super::{Analyzer, BindingSite, SyntaxKinds};
 
 /// Rust language analyzer: exposes the external `Analyzer` contract and syntax taxonomy.
 pub struct Rust;
@@ -84,5 +85,25 @@ impl Analyzer for Rust {
 
     fn is_test_module(&self, node: Node<'_>, bytes: &[u8]) -> bool {
         checks::is_test_module(node, bytes)
+    }
+
+    fn is_hoisted_decl(&self, node: Node<'_>) -> bool {
+        unused::is_hoisted_decl(node)
+    }
+
+    fn is_non_value_ref(&self, node: Node<'_>, parent: Node<'_>) -> bool {
+        unused::is_non_value_ref(node, parent)
+    }
+
+    fn has_format_string_refs(&self) -> bool {
+        true
+    }
+
+    fn collect_local_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_local_bindings(fn_node, bytes)
+    }
+
+    fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_private_functions(root, bytes)
     }
 }

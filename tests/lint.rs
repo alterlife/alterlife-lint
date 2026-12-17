@@ -130,3 +130,37 @@ fn checks_markdown_unicode_and_skill_frontmatter() {
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn detects_unused_imports_locals_private_fns_and_unreachable_code() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-unused");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("dead.ts"),
+        "\
+import { staleImport } from './mod';
+function staleHelper() {}
+export function activeFn(unusedParam: number): number {
+  const staleVar = 1;
+  return 0;
+  const deadStmt = 2;
+}
+",
+    )
+    .unwrap();
+
+    let (ok, diags) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    for rule in [
+        "unused-import",
+        "unused-private-fn",
+        "unused-local",
+        "unreachable-code",
+    ] {
+        assert!(diags.iter().any(|d| d["rule"] == rule), "missing {rule}");
+    }
+
+    let _ = fs::remove_dir_all(&work_dir);
+}

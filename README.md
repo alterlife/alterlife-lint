@@ -4,7 +4,7 @@ Single static Tree-sitter binary for **code hygiene linting** and **AST symbol/i
 
 ## Two Tools in One Binary
 
-1. **`lint` (CI & Local Quality Gate)** -- catches high complexity, deep nesting, oversized functions, vague naming, debug prints, `TODO`s, and unsafe patterns ([rule reference](docs/rules.md)).
+1. **`lint` (CI & Local Quality Gate)** -- catches high complexity, deep nesting, oversized functions, unused/unreachable code, vague naming, debug prints, `TODO`s, and unsafe patterns ([rule reference](docs/rules.md)).
 2. **`index` (Polyglot AST Graph)** -- emits top-level symbol definitions and imports per file as JSON for dependency tracing, code search, and LLM agent context.
 
 ## Install

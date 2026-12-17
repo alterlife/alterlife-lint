@@ -1,11 +1,12 @@
 mod checks;
 mod extract;
+mod unused;
 
 use tree_sitter::{Language, Node};
 
 use crate::index::IndexSink;
 
-use super::{Analyzer, SyntaxKinds};
+use super::{Analyzer, BindingSite, ImportBinding, SyntaxKinds};
 
 /// Supported ECMAScript/TypeScript dialects handled by `ScriptAnalyzer`.
 #[derive(Clone, Copy)]
@@ -111,5 +112,25 @@ impl Analyzer for ScriptAnalyzer {
 
     fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
         node.kind() == "if_statement"
+    }
+
+    fn is_hoisted_decl(&self, node: Node<'_>) -> bool {
+        node.kind() == "function_declaration"
+    }
+
+    fn is_non_value_ref(&self, node: Node<'_>, parent: Node<'_>) -> bool {
+        unused::is_non_value_ref(node, parent)
+    }
+
+    fn collect_local_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_local_bindings(fn_node, bytes)
+    }
+
+    fn collect_import_bindings(&self, root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {
+        unused::collect_import_bindings(root, bytes)
+    }
+
+    fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_private_functions(root, bytes)
     }
 }
