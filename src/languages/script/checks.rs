@@ -46,3 +46,51 @@ pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
             .and_then(|fn_node| fn_node.utf8_text(bytes).ok())
             == Some("console.log")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::languages::parse_source;
+    use crate::languages::script::JAVASCRIPT;
+
+    #[derive(Default)]
+    struct ScriptScan {
+        arrows: Vec<String>,
+        bindings: Vec<String>,
+        prints: usize,
+    }
+
+    fn scan(node: Node<'_>, bytes: &[u8], out: &mut ScriptScan) {
+        if node.kind() == "arrow_function" {
+            if let Some(name) = resolve_function_name(node) {
+                out.arrows.push(name.utf8_text(bytes).unwrap().to_string());
+            }
+        }
+        if node.kind() == "identifier"
+            && node
+                .parent()
+                .is_some_and(|parent| is_binding_identifier(node, parent))
+        {
+            out.bindings
+                .push(node.utf8_text(bytes).unwrap().to_string());
+        }
+        out.prints += usize::from(is_debug_print(node, bytes));
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            scan(child, bytes, out);
+        }
+    }
+
+    #[test]
+    fn resolves_arrow_names_bindings_and_console_log() {
+        let source = "const computeSum = x => { console.log(x); return x + 1; };\n";
+        let tree = parse_source(&JAVASCRIPT, source).unwrap();
+        let mut found = ScriptScan::default();
+        scan(tree.root_node(), source.as_bytes(), &mut found);
+
+        assert_eq!(found.arrows, vec!["computeSum"]);
+        assert!(found.bindings.contains(&"computeSum".to_string()));
+        assert!(found.bindings.contains(&"x".to_string()));
+        assert_eq!(found.prints, 1);
+    }
+}

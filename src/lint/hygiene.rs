@@ -68,7 +68,7 @@ pub fn check_terse_patterns(
     pos: SourcePos,
     session: &mut LintSession<'_>,
 ) {
-    if ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes) {
+    if !ast_ctx.in_tests && ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes) {
         session.emit(pos, "no-debug-print", "Debug print found outside tests");
     }
     if is_else_after_return(node, ast_ctx.analyzer) {
@@ -167,4 +167,62 @@ fn is_redundant_bool_check(node: Node<'_>, bytes: &[u8]) -> bool {
         .iter()
         .any(|child| matches!(child.kind(), "true" | "false" | "boolean_literal"));
     has_eq_op && has_bool_literal
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::config::LintConfig;
+    use crate::languages::parse_source;
+    use crate::languages::python::PYTHON;
+
+    use super::*;
+
+    #[test]
+    fn flags_commented_code_and_urls_and_enforces_ratio() {
+        assert!(looks_like_commented_code("// fn dead_code() {}"));
+        assert!(looks_like_commented_code("# def dead():"));
+        assert!(!looks_like_commented_code("// https://example.com/a(b);"));
+
+        let cfg = LintConfig::default();
+        let mut session = LintSession::new(&cfg, Path::new("ratio.py"));
+        let source = "x = 1\n".repeat(20);
+        check_comment_ratio(&source, 4, 0, &mut session);
+        assert_eq!(session.diagnostics.len(), 1);
+        assert_eq!(session.diagnostics[0].rule, "max-comment-ratio");
+    }
+
+    #[test]
+    fn flags_redundant_boolean_and_else_after_return_even_in_tests() {
+        let source = "def test_flow(flag):\n  if flag == True:\n    return 1\n  else:\n    print(flag)\n    return 2\n";
+        let tree = parse_source(&PYTHON, source).unwrap();
+        let cfg = LintConfig::default();
+        let mut session = LintSession::new(&cfg, Path::new("tests/flow.py"));
+        let ast_ctx = AstContext {
+            analyzer: &PYTHON,
+            bytes: source.as_bytes(),
+            line_offset: 0,
+            in_tests: true,
+        };
+        walk_check(tree.root_node(), &ast_ctx, &mut session);
+
+        let rules: Vec<&str> = session
+            .diagnostics
+            .iter()
+            .map(|d| d.rule.as_str())
+            .collect();
+        assert!(rules.contains(&"no-redundant-boolean"));
+        assert!(rules.contains(&"no-else-after-return"));
+        assert!(!rules.contains(&"no-debug-print"));
+    }
+
+    fn walk_check(node: Node<'_>, ast_ctx: &AstContext<'_>, session: &mut LintSession<'_>) {
+        let pos = SourcePos { line: 1, column: 1 };
+        check_terse_patterns(node, ast_ctx, pos, session);
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            walk_check(child, ast_ctx, session);
+        }
+    }
 }

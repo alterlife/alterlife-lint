@@ -116,3 +116,72 @@ fn is_unwrap_call(node: Node<'_>, bytes: &[u8]) -> bool {
         .and_then(|field| field.utf8_text(bytes).ok())
         == Some("unwrap")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::languages::parse_source;
+    use crate::languages::rust::RUST;
+
+    #[derive(Default)]
+    struct RustScan {
+        safety: Vec<&'static str>,
+        dbg_count: usize,
+        test_mods: usize,
+        exit_ifs: usize,
+        bool_fns: usize,
+        bindings: Vec<String>,
+    }
+
+    fn scan(node: Node<'_>, bytes: &[u8], out: &mut RustScan) {
+        if let Some((rule, _)) = check_safety(node, bytes) {
+            out.safety.push(rule);
+        }
+        out.dbg_count += usize::from(is_debug_print(node, bytes));
+        out.test_mods += usize::from(is_test_module(node, bytes));
+        out.exit_ifs += usize::from(is_statement_exit_if(node));
+        if node.kind() == "function_item" && has_boolean_return(node, bytes) {
+            out.bool_fns += 1;
+        }
+        if node.kind() == "identifier" {
+            if let Some(parent) = node
+                .parent()
+                .filter(|parent| is_binding_identifier(node, *parent))
+            {
+                let _ = parent;
+                out.bindings
+                    .push(node.utf8_text(bytes).unwrap().to_string());
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            scan(child, bytes, out);
+        }
+    }
+
+    #[test]
+    fn detects_rust_safety_cfg_test_bool_returns_and_value_if() {
+        let source = "\
+pub unsafe fn raw_op() {}
+pub fn check_ready(mut flag: bool) -> bool {
+    let picked = if flag { return true; } else { false };
+    dbg!(picked);
+    Some(picked).unwrap()
+}
+#[cfg(test)]
+mod unit_suite {}
+";
+        let tree = parse_source(&RUST, source).unwrap();
+        let mut found = RustScan::default();
+        scan(tree.root_node(), source.as_bytes(), &mut found);
+
+        assert!(found.safety.contains(&"no-unsafe"));
+        assert!(found.safety.contains(&"no-unwrap"));
+        assert_eq!(found.dbg_count, 1);
+        assert_eq!(found.test_mods, 1);
+        assert_eq!(found.exit_ifs, 0);
+        assert_eq!(found.bool_fns, 1);
+        assert!(found.bindings.contains(&"flag".to_string()));
+        assert!(found.bindings.contains(&"picked".to_string()));
+    }
+}

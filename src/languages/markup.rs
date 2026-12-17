@@ -208,3 +208,49 @@ fn scan_until(bytes: &[u8], mut idx: usize, needle: &[u8]) -> usize {
     }
     bytes.len()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_astro_frontmatter_and_executable_scripts_ignoring_non_code_tags() {
+        let source = "\
+---
+const title = '<script>ignored</script>';
+---
+<scripts>skip me</scripts>
+<script src=\"/external.js\"></script>
+<script type=\"application/json\">{\"a\":1}</script>
+<script>
+const rx = /['\"]/;
+const label = \"</script>\";
+</script>
+";
+        let units = extract_embedded_units("astro", source);
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].kind, LanguageKind::TypeScript);
+        assert_eq!(units[0].line_offset, 1);
+        assert!(units[0].code.contains("const title"));
+        assert_eq!(units[1].kind, LanguageKind::TypeScript);
+        assert_eq!(units[1].line_offset, 6);
+        assert!(units[1].code.contains("const rx"));
+        assert!(units[1].code.contains("const label"));
+    }
+
+    #[test]
+    fn selects_ts_or_js_dialect_for_svelte_scripts() {
+        let source = "\
+<script>
+let count = 1;
+</script>
+<script lang=\"ts\">
+const doubled: number = count * 2;
+</script>
+";
+        let units = extract_embedded_units("svelte", source);
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].kind, LanguageKind::JavaScript);
+        assert_eq!(units[1].kind, LanguageKind::TypeScript);
+    }
+}

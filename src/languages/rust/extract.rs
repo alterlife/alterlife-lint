@@ -150,3 +150,48 @@ fn join_rust_path(prefix: &str, suffix: &str) -> String {
         (false, false) => format!("{prefix}::{suffix}"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::languages::parse_source;
+    use crate::languages::rust::RUST;
+
+    #[test]
+    fn extracts_use_trees_mods_and_top_level_rust_symbols() {
+        let source = "\
+use std::collections::{HashMap, self};
+use crate::lint::*;
+use anyhow::Result as AnyResult;
+mod sibling;
+mod inner { pub fn inner_fn() {} }
+pub struct Engine;
+pub enum Mode { Fast }
+pub trait Runner {}
+pub type Alias = usize;
+pub const LIMIT: usize = 8;
+";
+        let tree = parse_source(&RUST, source).unwrap();
+        let mut sink = IndexSink::new(source.as_bytes(), 0);
+        extract_ast(tree.root_node(), &mut sink);
+
+        assert!(sink.imports.iter().any(
+            |imp| imp.module == "std::collections" && imp.symbol.as_deref() == Some("HashMap")
+        ));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "std::collections" && imp.symbol.is_none()));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "crate::lint" && imp.symbol.is_none()));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "anyhow" && imp.symbol.as_deref() == Some("Result")));
+        assert!(sink.imports.iter().any(|imp| imp.module == "sibling"));
+        assert!(!sink.imports.iter().any(|imp| imp.module == "inner"));
+        assert_eq!(sink.symbols.len(), 6);
+    }
+}

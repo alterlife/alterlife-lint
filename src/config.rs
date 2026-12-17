@@ -102,6 +102,7 @@ const STRICT_QUALITY_RULES: &[&str] = &[
     "vague-identifier",
     "vague-function-name",
     "boolean-predicate-name",
+    "ticket-test-name",
     "single-letter-id",
 ];
 
@@ -265,4 +266,50 @@ fn starting_dir(root: &Path) -> Option<PathBuf> {
         return resolved.parent().map(Path::to_path_buf);
     }
     Some(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_defaults_and_naming_merges_preserve_core_and_entrypoints() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-config");
+        let nested = base.join("sub");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&nested).unwrap();
+
+        let cfg_file = base.join("alterlife-lint.toml");
+        fs::write(
+            &cfg_file,
+            "profile = \"standard\"\n[rules]\nmax-complexity = \"off\"\n[naming]\nallow_functions = [\"handler\"]\n",
+        )
+        .unwrap();
+
+        let loaded = LintConfig::load(None, Some(Profile::Strict), &[nested]).unwrap();
+        assert_eq!(loaded.profile, Profile::Strict);
+        assert_eq!(loaded.rule_severity("max-complexity"), Severity::Off);
+        assert_eq!(loaded.rule_severity("max-nesting"), Severity::Error);
+        assert!(loaded.naming.allow_functions.contains(&"main".to_string()));
+        assert!(loaded
+            .naming
+            .allow_functions
+            .contains(&"handler".to_string()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn malformed_toml_returns_invalid_data_error() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-bad-toml");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let bad_cfg = base.join("bad.toml");
+        fs::write(&bad_cfg, "profile = [unclosed\n").unwrap();
+
+        let err = LintConfig::load(Some(&bad_cfg), None, &[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

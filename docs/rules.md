@@ -5,7 +5,7 @@
 - **`strict` (default)**: Safety, hygiene, size, complexity, and naming rules fail the build (`error`), while advisory file-level hints (`max-file-lines`, `max-comment-ratio`) warn.
 - **`standard`**: Core correctness, safety, and hygiene rules remain `error`; size, complexity, debug print, and identifier-hygiene rules downgrade to `warn`.
 
-Test paths (`tests/`, `*.test.*`, `*.spec.*`, `test_*`) and Rust `#[cfg(test)]` modules are exempt from complexity, size, `no-unsafe`, `no-unwrap`, `no-else-after-return`, `no-redundant-boolean`, `no-debug-print`, `vague-function-name`, `boolean-predicate-name`, `vague-identifier`, and `single-letter-id` checks, while still enforcing `syntax`, `ascii`, `no-todo`, `section-divider-comment`, `no-commented-code`, `transition-identifier`, and `gof-pattern-name`.
+Test paths (`tests/`, `tests.rs`, `*_test.rs`, `*_test.py`, `*.test.*`, `*.spec.*`, `test_*`) and Rust `#[cfg(test)]` modules enforce size, complexity, parameter/return limits, `no-else-after-return`, `no-redundant-boolean`, `ticket-test-name`, `syntax`, `ascii`, `no-todo`, `section-divider-comment`, `no-commented-code`, `transition-identifier`, and `gof-pattern-name`, while exempting `no-unsafe`, `no-unwrap`, `no-debug-print`, `vague-function-name`, `boolean-predicate-name`, `vague-identifier`, `single-letter-id`, `max-file-lines`, and `max-comment-ratio`.
 
 ---
 
@@ -48,6 +48,7 @@ Test paths (`tests/`, `*.test.*`, `*.spec.*`, `test_*`) and Rust `#[cfg(test)]` 
 |---|---|---|---|
 | `vague-function-name` | `error` | `warn` | Flags generic filler function names (`handle*`, `process*`, `manage*`, `do_*` / `doX*`, `helper*`, `util*`, `misc*`) unless allowlisted |
 | `boolean-predicate-name` | `error` | `warn` | Functions with explicit `-> bool` or `: boolean` return annotations must start with a word-bounded predicate (`is`, `has`, `can`, `should`, `needs`, `allows`, `contains`, `matches`, `supports`, `exists`, `equals`, `starts`, `ends`, `validate`, `check`, `verify`, `test`, `in`, `looks`) |
+| `ticket-test-name` | `error` | `warn` | Test functions must describe behavior rather than ticket/issue/PR IDs (`test_issue_123`, `bug_42`, `pr_7`, `ticket_99`) |
 | `transition-identifier` | `error` | `error` | Binding identifiers prefixed with patch/migration markers (`old_`, `v2_`, `temp_`, `tmp_`, `legacy_`, `compat_`, `patch_`) |
 | `gof-pattern-name` | `error` | `error` | Binding or type identifiers ending in `Factory`, `Strategy`, `Adapter`, `Manager`, or `Helper` |
 | `vague-identifier` | `error` | `warn` | Binding identifiers matching vague placeholders (`data`, `result`, `item`, `val`, `tmp`, `obj`, `info`, `stuff`, `misc`, `ret`, `res`, `arr`, `str`, `num`, `cb`, `el`, `mgr`) outside tests |

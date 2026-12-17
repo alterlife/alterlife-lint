@@ -79,3 +79,50 @@ fn extract_from_stmt(node: Node<'_>, line: usize, sink: &mut IndexSink<'_>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::languages::parse_source;
+    use crate::languages::python::PYTHON;
+
+    #[test]
+    fn extracts_python_imports_and_decorated_symbols() {
+        let source = "\
+import os, sys as system_mod
+from pathlib import Path, PurePath as PP
+
+@decorator
+def verify_item():
+    pass
+
+@dataclass
+class ConfigRecord:
+    pass
+";
+        let tree = parse_source(&PYTHON, source).unwrap();
+        let mut sink = IndexSink::new(source.as_bytes(), 10);
+        extract_ast(tree.root_node(), &mut sink);
+
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "os" && imp.line == 11));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "sys" && imp.line == 11));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "pathlib" && imp.symbol.as_deref() == Some("PurePath")));
+        assert!(sink
+            .symbols
+            .iter()
+            .any(|sym| sym.name == "verify_item" && sym.kind == "function" && sym.line == 15));
+        assert!(sink
+            .symbols
+            .iter()
+            .any(|sym| sym.name == "ConfigRecord" && sym.kind == "class" && sym.line == 19));
+    }
+}

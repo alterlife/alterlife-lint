@@ -205,3 +205,51 @@ fn find_child_kind<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
         .find(|child| child.kind() == kind);
     found
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::languages::parse_source;
+    use crate::languages::script::TYPESCRIPT;
+
+    #[test]
+    fn extracts_esm_imports_reexports_dynamic_imports_and_symbols() {
+        let source = "\
+import defaultExport from './base';
+import * as ns from './ns';
+import { alpha, beta as betaAlias } from './mod';
+export { gamma } from './reexp';
+export interface Spec { ok: boolean }
+export type Token = string;
+export enum State { Ready }
+export function* genSteps() {}
+export const makeArrow = (count: number) => count + 1;
+async function lazyLoad() { return import('./chunk'); }
+";
+        let tree = parse_source(&TYPESCRIPT, source).unwrap();
+        let mut sink = IndexSink::new(source.as_bytes(), 0);
+        extract_ast(tree.root_node(), &mut sink);
+
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "./base" && imp.symbol.as_deref() == Some("defaultExport")));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "./ns" && imp.symbol.is_none()));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "./mod" && imp.symbol.as_deref() == Some("beta")));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "./reexp" && imp.symbol.as_deref() == Some("gamma")));
+        assert!(sink
+            .imports
+            .iter()
+            .any(|imp| imp.module == "./chunk" && imp.symbol.is_none()));
+        assert_eq!(sink.symbols.len(), 6);
+    }
+}

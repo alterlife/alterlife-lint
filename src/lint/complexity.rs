@@ -190,3 +190,59 @@ fn count_returns(node: Node<'_>, syntax: &SyntaxKinds) -> usize {
     }
     count
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::config::LintConfig;
+    use crate::languages::python::PYTHON;
+    use crate::languages::rust::RUST;
+    use crate::languages::{parse_source, Analyzer};
+
+    use super::*;
+
+    fn analyze_first_fn(analyzer: &'static dyn Analyzer, source: &str) -> Vec<String> {
+        let tree = parse_source(analyzer, source).unwrap();
+        let root = tree.root_node();
+        let fn_node = find_first_fn(root, analyzer.syntax()).unwrap();
+        let cfg = LintConfig::default();
+        let mut session = LintSession::new(&cfg, Path::new("demo.rs"));
+        let ast_ctx = AstContext {
+            analyzer,
+            bytes: source.as_bytes(),
+            line_offset: 0,
+            in_tests: false,
+        };
+        let pos = SourcePos { line: 1, column: 1 };
+        check_function_limits(fn_node, &ast_ctx, pos, &mut session);
+        session.diagnostics.into_iter().map(|d| d.rule).collect()
+    }
+
+    fn find_first_fn<'a>(node: Node<'a>, syntax: &SyntaxKinds) -> Option<Node<'a>> {
+        if syntax.is_function(node.kind()) {
+            return Some(node);
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if let Some(found) = find_first_fn(child, syntax) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn flags_nesting_params_and_complexity_but_stops_at_nested_closures() {
+        let deep = "fn f(a: i32, b: i32, c: i32, d: i32, e: i32) {\n  if a > 0 { if b > 0 { if c > 0 { if d > 0 {} } } }\n}\n";
+        let rules = analyze_first_fn(&RUST, deep);
+        assert!(rules.contains(&"max-params".to_string()));
+        assert!(rules.contains(&"max-nesting".to_string()));
+
+        let with_closure = "fn outer() {\n  let cb = |x: i32| { if x > 0 && x < 9 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 {} };\n}\n";
+        assert!(!analyze_first_fn(&RUST, with_closure).contains(&"max-complexity".to_string()));
+
+        let py_branches = "def pick(code: int, x: int) -> bool:\n  return (code == 1 or code == 2 or code == 3 or code == 4 or code == 5 or code == 6 or code == 7) and x > 0\n";
+        assert!(analyze_first_fn(&PYTHON, py_branches).contains(&"max-complexity".to_string()));
+    }
+}

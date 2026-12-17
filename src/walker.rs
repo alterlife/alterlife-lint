@@ -123,3 +123,41 @@ fn is_star_match(rest_pat: &[u8], full_pat: &[u8], text: &[u8]) -> bool {
     }
     !text.is_empty() && is_segment_match(full_pat, &text[1..])
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn matches_glob_wildcards_double_star_and_single_char() {
+        assert!(is_glob_match(
+            "**/generated/**",
+            "apps/web/generated/schema.ts"
+        ));
+        assert!(is_glob_match("ignored/*.rs", "./ignored/skip.rs"));
+        assert!(is_glob_match("file_?.py", "src/file_a.py"));
+        assert!(!is_glob_match("file_?.py", "src/file_ab.py"));
+    }
+
+    #[test]
+    fn prunes_hard_ignored_dirs_dedups_and_errors_on_missing_path() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-walker");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(base.join("node_modules/pkg")).unwrap();
+
+        let kept = base.join("src/main.rs");
+        fs::write(&kept, "fn main() {}\n").unwrap();
+        fs::write(base.join("node_modules/pkg/index.js"), "console.log(1);\n").unwrap();
+
+        let files = collect_target_files(&[base.clone(), kept.clone()], &[]).unwrap();
+        assert_eq!(files, vec![kept]);
+
+        let err = collect_target_files(&[base.join("missing.rs")], &[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

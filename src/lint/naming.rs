@@ -43,9 +43,6 @@ pub fn check_function_name(
     ast_ctx: &AstContext<'_>,
     session: &mut LintSession<'_>,
 ) {
-    if ast_ctx.in_tests {
-        return;
-    }
     let Some(name_node) = ast_ctx.analyzer.resolve_function_name(node) else {
         return;
     };
@@ -55,7 +52,31 @@ pub fn check_function_name(
     if is_function_allowlisted(name, session) {
         return;
     }
+    if ast_ctx.in_tests {
+        check_test_function_name(name_node, name, ast_ctx, session);
+        return;
+    }
     emit_function_name_warnings(node, name_node, ast_ctx, session);
+}
+
+fn check_test_function_name(
+    name_node: Node<'_>,
+    name: &str,
+    ast_ctx: &AstContext<'_>,
+    session: &mut LintSession<'_>,
+) {
+    if !is_ticket_test_name(name) {
+        return;
+    }
+    let pos = SourcePos {
+        line: name_node.start_position().row + 1 + ast_ctx.line_offset,
+        column: name_node.start_position().column + 1,
+    };
+    session.emit(
+        pos,
+        "ticket-test-name",
+        format!("Test function '{name}' references a ticket/issue instead of behavior"),
+    );
 }
 
 fn is_function_allowlisted(name: &str, session: &LintSession<'_>) -> bool {
@@ -232,4 +253,70 @@ pub fn is_binding_identifier_node(node: Node<'_>, analyzer: &dyn Analyzer) -> bo
         return false;
     };
     analyzer.is_binding_identifier(node, parent)
+}
+
+const TICKET_TEST_MARKERS: &[&str] = &["issue", "bug", "ticket", "pr", "gh", "jira"];
+
+fn is_ticket_test_name(name: &str) -> bool {
+    let raw = name.as_bytes();
+    let lower = name.to_ascii_lowercase();
+    TICKET_TEST_MARKERS
+        .iter()
+        .any(|marker| has_marker_with_digits(raw, lower.as_bytes(), marker.as_bytes()))
+}
+
+fn has_marker_with_digits(raw: &[u8], lower: &[u8], marker: &[u8]) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = lower[offset..]
+        .windows(marker.len())
+        .position(|window| window == marker)
+    {
+        let start = offset + rel;
+        let boundary = start == 0
+            || !raw[start - 1].is_ascii_alphanumeric()
+            || raw[start].is_ascii_uppercase();
+        if boundary && starts_with_optional_sep_digit(&raw[start + marker.len()..]) {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+fn starts_with_optional_sep_digit(tail: &[u8]) -> bool {
+    match tail.first() {
+        Some(ch) if ch.is_ascii_digit() => true,
+        Some(b'_' | b'-') => tail.get(1).is_some_and(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_predicate_word_boundaries_vague_verbs_and_banned_names() {
+        assert!(is_predicate_name("isActive"));
+        assert!(is_predicate_name("has_access"));
+        assert!(is_predicate_name("validate"));
+        assert!(!is_predicate_name("issue"));
+        assert!(!is_predicate_name("fetchStatus"));
+
+        assert!(is_vague_function_name("handleRequest"));
+        assert!(is_vague_function_name("process_items"));
+        assert!(!is_vague_function_name("parseHeader"));
+
+        assert!(is_transition_name("legacy_token"));
+        assert!(!is_transition_name("current_token"));
+
+        assert!(is_banned_gof_suffix("AuthFactory"));
+        assert!(!is_banned_gof_suffix("Analyzer"));
+
+        assert!(is_ticket_test_name("test_issue_123"));
+        assert!(is_ticket_test_name("testIssue42"));
+        assert!(is_ticket_test_name("regression_pr_7"));
+        assert!(!is_ticket_test_name("debug_42"));
+        assert!(!is_ticket_test_name("issue_token"));
+    }
 }

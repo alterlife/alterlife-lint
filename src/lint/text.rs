@@ -99,3 +99,50 @@ fn check_skill_frontmatter(content: &str, session: &mut LintSession<'_>) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::config::{LintConfig, Severity};
+
+    use super::*;
+
+    #[test]
+    fn enforces_ascii_doc_unicode_and_skill_frontmatter() {
+        let cfg = LintConfig::default();
+        let mut md_session = LintSession::new(&cfg, Path::new("README.md"));
+        check_text_gates(
+            "ok \u{2192} done \u{2500}\u{2014}end",
+            "md",
+            Path::new("README.md"),
+            &mut md_session,
+        );
+        assert_eq!(md_session.diagnostics.len(), 1);
+        assert_eq!(md_session.diagnostics[0].rule, "ascii");
+        assert!(md_session.diagnostics[0].message.contains("U+2014"));
+
+        let mut skill_session = LintSession::new(&cfg, Path::new("SKILL.md"));
+        check_text_gates(
+            "---\nname: sample\n---\nBody\n",
+            "md",
+            Path::new("SKILL.md"),
+            &mut skill_session,
+        );
+        assert!(skill_session
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "skill-frontmatter" && d.message.contains("description")));
+    }
+
+    #[test]
+    fn warns_only_when_active_lines_exceed_limit() {
+        let mut cfg = LintConfig::default();
+        cfg.limits.max_file_lines = 3;
+        let mut session = LintSession::new(&cfg, Path::new("demo.rs"));
+        check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut session);
+        assert_eq!(session.diagnostics.len(), 1);
+        assert_eq!(session.diagnostics[0].rule, "max-file-lines");
+        assert_eq!(session.diagnostics[0].severity, Severity::Warn);
+    }
+}

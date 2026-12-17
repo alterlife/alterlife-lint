@@ -110,3 +110,30 @@ pub fn field_text<'a>(node: Node<'_>, field: &str, bytes: &'a [u8]) -> Option<&'
 pub fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> Option<&'a str> {
     node.utf8_text(bytes).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_non_code_files_and_indexes_supported_modules() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-index");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let txt = base.join("notes.txt");
+        let py_file = base.join("job.py");
+        fs::write(&txt, "plain notes\n").unwrap();
+        fs::write(&py_file, "import sys\ndef run_job():\n    pass\n").unwrap();
+
+        assert!(analyze_file(&txt).unwrap().is_none());
+        let json = run_index(std::slice::from_ref(&base)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let items = parsed.as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["imports"][0]["module"], "sys");
+        assert_eq!(items[0]["symbols"][0]["name"], "run_job");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

@@ -207,12 +207,10 @@ fn inspect_non_comment_node(
         if let Some((rule, msg)) = ast_ctx.analyzer.check_safety(node, ast_ctx.bytes) {
             session.emit(pos, rule, msg);
         }
-        hygiene::check_terse_patterns(node, ast_ctx, pos, session);
     }
+    hygiene::check_terse_patterns(node, ast_ctx, pos, session);
     if syntax.is_function(node.kind()) {
-        if !ast_ctx.in_tests {
-            complexity::check_function_limits(node, ast_ctx, pos, session);
-        }
+        complexity::check_function_limits(node, ast_ctx, pos, session);
         naming::check_function_name(node, ast_ctx, session);
     }
     if naming::is_binding_identifier_node(node, ast_ctx.analyzer) {
@@ -227,6 +225,9 @@ fn is_comment_node(kind: &str) -> bool {
 fn is_test_path(path: &Path) -> bool {
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
     path.components().any(|comp| comp.as_os_str() == "tests")
+        || file_name == "tests.rs"
+        || file_name.ends_with("_test.rs")
+        || file_name.ends_with("_test.py")
         || file_name.contains(".test.")
         || file_name.contains(".spec.")
         || file_name.starts_with("test_")
@@ -245,4 +246,25 @@ fn find_first_error(node: Node<'_>) -> Option<Node<'_>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_standard_and_language_specific_test_paths() {
+        for p in [
+            "tests/index.rs",
+            "src/languages/rust/tests.rs",
+            "pkg/auth_test.rs",
+            "pkg/auth_test.py",
+            "src/app.test.ts",
+            "src/app.spec.tsx",
+            "test_runner.py",
+        ] {
+            assert!(is_test_path(Path::new(p)), "expected test path: {p}");
+        }
+        assert!(!is_test_path(Path::new("src/config.rs")));
+    }
 }
