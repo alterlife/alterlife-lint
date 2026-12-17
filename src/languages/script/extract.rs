@@ -1,152 +1,13 @@
-use tree_sitter::{Language, Node};
+use tree_sitter::Node;
 
-use crate::index::{field_text, node_text, IndexSink};
+use crate::index::{field_text, node_text, IndexSink, SymbolEntry};
 
-use super::{Analyzer, SyntaxKinds};
-
-/// TypeScript / TSX / JavaScript analyzer: ESM/dynamic imports, symbols, `console.log` & bindings.
-#[derive(Clone, Copy)]
-pub enum ScriptDialect {
-    TypeScript,
-    Tsx,
-    JavaScript,
-}
-
-pub struct ScriptAnalyzer {
-    pub dialect: ScriptDialect,
-}
-
-pub static TYPESCRIPT: ScriptAnalyzer = ScriptAnalyzer {
-    dialect: ScriptDialect::TypeScript,
-};
-pub static TSX: ScriptAnalyzer = ScriptAnalyzer {
-    dialect: ScriptDialect::Tsx,
-};
-pub static JAVASCRIPT: ScriptAnalyzer = ScriptAnalyzer {
-    dialect: ScriptDialect::JavaScript,
-};
-
-pub const SCRIPT_SYNTAX: SyntaxKinds = SyntaxKinds {
-    functions: &[
-        "function_declaration",
-        "generator_function_declaration",
-        "function_expression",
-        "arrow_function",
-        "method_definition",
-    ],
-    statements: &[
-        "expression_statement",
-        "lexical_declaration",
-        "variable_declaration",
-        "return_statement",
-        "throw_statement",
-        "if_statement",
-        "for_statement",
-        "for_in_statement",
-        "while_statement",
-        "switch_statement",
-        "try_statement",
-    ],
-    branches: &[
-        "if_statement",
-        "for_statement",
-        "for_in_statement",
-        "while_statement",
-        "switch_case",
-        "catch_clause",
-        "ternary_expression",
-    ],
-    nesting: &[
-        "if_statement",
-        "for_statement",
-        "for_in_statement",
-        "while_statement",
-        "switch_statement",
-        "try_statement",
-    ],
-    exits: &[
-        "return_statement",
-        "throw_statement",
-        "break_statement",
-        "continue_statement",
-    ],
-    blocks: &["statement_block"],
-    loops: &["for_statement", "for_in_statement"],
-    logical_operators: &[],
-    logical_operator_tokens: &["&&", "||", "??"],
-};
-
-impl Analyzer for ScriptAnalyzer {
-    fn grammar(&self) -> Language {
-        match self.dialect {
-            ScriptDialect::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            ScriptDialect::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-            ScriptDialect::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-        }
+pub(super) fn extract_ast(root: Node<'_>, sink: &mut IndexSink<'_>) {
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        visit_top_level(child, sink);
     }
-
-    fn syntax(&self) -> &'static SyntaxKinds {
-        &SCRIPT_SYNTAX
-    }
-
-    fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>) {
-        let mut cursor = root.walk();
-        for child in root.children(&mut cursor) {
-            visit_top_level(child, sink);
-        }
-        collect_dynamic_imports(root, sink);
-    }
-
-    fn resolve_function_name<'a>(&self, node: Node<'a>) -> Option<Node<'a>> {
-        if let Some(name_node) = node.child_by_field_name("name") {
-            return Some(name_node);
-        }
-        if node.kind() == "arrow_function" {
-            if let Some(parent) = node.parent() {
-                if parent.kind() == "variable_declarator" {
-                    return parent.child_by_field_name("name");
-                }
-            }
-        }
-        None
-    }
-
-    fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool {
-        if matches!(parent.kind(), "formal_parameters" | "arrow_function") {
-            return parent.kind() == "formal_parameters"
-                || parent
-                    .child_by_field_name("parameter")
-                    .is_some_and(|target| target.id() == node.id());
-        }
-        matches!(
-            parent.kind(),
-            "variable_declarator"
-                | "function_declaration"
-                | "generator_function_declaration"
-                | "method_definition"
-                | "class_declaration"
-                | "interface_declaration"
-                | "type_alias_declaration"
-                | "enum_declaration"
-                | "required_parameter"
-                | "optional_parameter"
-        ) && parent
-            .child_by_field_name("name")
-            .or_else(|| parent.child_by_field_name("pattern"))
-            .is_some_and(|target| target.id() == node.id())
-    }
-
-    fn is_debug_print(&self, node: Node<'_>, bytes: &[u8]) -> bool {
-        node.kind() == "call_expression"
-            && node
-                .child_by_field_name("function")
-                .and_then(|fn_node| fn_node.utf8_text(bytes).ok())
-                == Some("console.log")
-    }
-
-    fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
-        node.kind() == "if_statement"
-    }
+    collect_dynamic_imports(root, sink);
 }
 
 fn visit_top_level(node: Node<'_>, sink: &mut IndexSink<'_>) {
@@ -324,7 +185,7 @@ fn extract_variable_symbols(node: Node<'_>, sink: &mut IndexSink<'_>) {
             .is_some_and(|value_node| {
                 matches!(value_node.kind(), "arrow_function" | "function_expression")
             });
-        sink.symbols.push(crate::index::SymbolEntry {
+        sink.symbols.push(SymbolEntry {
             name: name.to_string(),
             kind: if is_fn { "function" } else { "const" }.to_string(),
             line: child.start_position().row + 1 + sink.line_offset,

@@ -1,0 +1,81 @@
+use tree_sitter::Node;
+
+use crate::index::{field_text, node_text, IndexSink};
+
+pub(super) fn extract_ast(root: Node<'_>, sink: &mut IndexSink<'_>) {
+    extract_top_level_symbols(root, sink);
+    collect_python_imports(root, sink);
+}
+
+fn extract_top_level_symbols(root: Node<'_>, sink: &mut IndexSink<'_>) {
+    let mut cursor = root.walk();
+    for child in root.children(&mut cursor) {
+        let target = if child.kind() == "decorated_definition" {
+            child.child_by_field_name("definition")
+        } else {
+            Some(child)
+        };
+        let Some(decl) = target else {
+            continue;
+        };
+        match decl.kind() {
+            "function_definition" => sink.push_named_symbol(decl, "function"),
+            "class_definition" => sink.push_named_symbol(decl, "class"),
+            _ => {}
+        }
+    }
+}
+
+fn collect_python_imports(node: Node<'_>, sink: &mut IndexSink<'_>) {
+    let line = node.start_position().row + 1 + sink.line_offset;
+    if node.kind() == "import_statement" {
+        extract_import_stmt(node, line, sink);
+        return;
+    }
+    if node.kind() == "import_from_statement" {
+        extract_from_stmt(node, line, sink);
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_python_imports(child, sink);
+    }
+}
+
+fn extract_import_stmt(node: Node<'_>, line: usize, sink: &mut IndexSink<'_>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        let module = match child.kind() {
+            "aliased_import" => field_text(child, "name", sink.bytes),
+            "dotted_name" => node_text(child, sink.bytes),
+            _ => None,
+        };
+        if let Some(mod_name) = module {
+            sink.push_import(mod_name.to_string(), None, line);
+        }
+    }
+}
+
+fn extract_from_stmt(node: Node<'_>, line: usize, sink: &mut IndexSink<'_>) {
+    let mod_node = node.child_by_field_name("module_name");
+    let mod_name = mod_node
+        .and_then(|mod_item| node_text(mod_item, sink.bytes))
+        .unwrap_or("")
+        .to_string();
+    let mod_id = mod_node.map(|mod_item| mod_item.id());
+
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if Some(child.id()) == mod_id {
+            continue;
+        }
+        let sym = match child.kind() {
+            "aliased_import" => field_text(child, "name", sink.bytes),
+            "dotted_name" | "identifier" => node_text(child, sink.bytes),
+            _ => None,
+        };
+        if let Some(sym_name) = sym {
+            sink.push_import(mod_name.clone(), Some(sym_name.to_string()), line);
+        }
+    }
+}
