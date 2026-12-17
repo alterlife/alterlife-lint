@@ -1,0 +1,82 @@
+name: alterlife-lint
+description: Install and run native Tree-sitter AST linting across repository paths
+inputs:
+  paths:
+    description: Space-separated paths to lint
+    required: false
+    default: "."
+  profile:
+    description: Optional strictness override (strict or standard); defaults to repo config or CLI strict default
+    required: false
+    default: ""
+  version:
+    description: Release tag to download (defaults to latest)
+    required: false
+    default: "latest"
+  extra-args:
+    description: Extra CLI flags passed to alterlife-lint lint
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install alterlife-lint binary
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        os="${RUNNER_OS}"
+        arch="${RUNNER_ARCH}"
+        case "${os}-${arch}" in
+          Linux-X64) target="x86_64-unknown-linux-gnu" ;;
+          Linux-ARM64) target="aarch64-unknown-linux-gnu" ;;
+          macOS-ARM64) target="aarch64-apple-darwin" ;;
+          macOS-X64) target="x86_64-apple-darwin" ;;
+          *) echo "Unsupported runner ${os}-${arch}" >&2; exit 1 ;;
+        esac
+        bin_dir="${RUNNER_TEMP}/alterlife-lint-bin"
+        mkdir -p "${bin_dir}"
+        asset="alterlife-lint-${target}.tar.gz"
+        if [[ "${INPUT_VERSION}" == "latest" ]]; then
+          base_url="https://github.com/alterlife/alterlife-lint/releases/latest/download"
+        else
+          base_url="https://github.com/alterlife/alterlife-lint/releases/download/${INPUT_VERSION}"
+        fi
+        curl -fsSL "${base_url}/${asset}" -o "${bin_dir}/${asset}"
+        curl -fsSL "${base_url}/${asset}.sha256" -o "${bin_dir}/${asset}.sha256"
+        (
+          cd "${bin_dir}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -c "${asset}.sha256"
+          else
+            shasum -a 256 -c "${asset}.sha256"
+          fi
+        )
+        tar -xzf "${bin_dir}/${asset}" -C "${bin_dir}"
+        rm -f "${bin_dir}/${asset}" "${bin_dir}/${asset}.sha256"
+        chmod +x "${bin_dir}/alterlife-lint"
+        echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+    - name: Run alterlife-lint
+      shell: bash
+      env:
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+        INPUT_PATHS: ${{ inputs.paths }}
+      run: |
+        set -euo pipefail
+        extra_flags=()
+        if [[ -n "${INPUT_EXTRA_ARGS}" ]]; then
+          read -r -a extra_flags <<< "${INPUT_EXTRA_ARGS}"
+        fi
+        target_paths=(".")
+        if [[ -n "${INPUT_PATHS}" ]]; then
+          read -r -a target_paths <<< "${INPUT_PATHS}"
+        fi
+        profile_args=()
+        if [[ -n "${INPUT_PROFILE}" ]]; then
+          profile_args=(--profile "${INPUT_PROFILE}")
+        fi
+        alterlife-lint lint ${profile_args[@]+"${profile_args[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} ${target_paths[@]+"${target_paths[@]}"}

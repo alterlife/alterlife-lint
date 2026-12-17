@@ -1,0 +1,232 @@
+pub mod markup;
+pub mod python;
+pub mod rust;
+pub mod script;
+
+use std::path::Path;
+
+use tree_sitter::{Language, Node, Parser, Tree};
+
+use crate::index::IndexSink;
+
+/// Supported AST-analyzed source languages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageKind {
+    Rust,
+    TypeScript,
+    Tsx,
+    JavaScript,
+    Python,
+}
+
+/// Extracted code unit with line offset relative to its host file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceUnit {
+    pub kind: LanguageKind,
+    pub code: String,
+    pub line_offset: usize,
+}
+
+/// Declared identifier or file-private function checked for zero references in scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingSite {
+    pub node_id: usize,
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// Imported symbol binding with its owning import statement ID excluded from usage scans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportBinding {
+    pub import_node_id: usize,
+    pub name: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+pub fn make_binding_site(node: Node<'_>, bytes: &[u8]) -> Option<BindingSite> {
+    let name = node.utf8_text(bytes).ok()?.to_string();
+    Some(BindingSite {
+        node_id: node.id(),
+        name,
+        line: node.start_position().row + 1,
+        column: node.start_position().column + 1,
+    })
+}
+
+pub fn is_comment_kind(kind: &str) -> bool {
+    matches!(kind, "line_comment" | "block_comment" | "comment")
+}
+
+/// Declarative per-grammar AST node taxonomy consumed by complexity and hygiene passes.
+pub struct SyntaxKinds {
+    pub functions: &'static [&'static str],
+    pub statements: &'static [&'static str],
+    pub branches: &'static [&'static str],
+    pub nesting: &'static [&'static str],
+    pub exits: &'static [&'static str],
+    pub blocks: &'static [&'static str],
+    pub loops: &'static [&'static str],
+    pub logical_operators: &'static [&'static str],
+    pub logical_operator_tokens: &'static [&'static str],
+}
+
+impl SyntaxKinds {
+    pub fn is_function(&self, kind: &str) -> bool {
+        self.functions.contains(&kind)
+    }
+
+    pub fn is_statement(&self, kind: &str) -> bool {
+        self.statements.contains(&kind)
+    }
+
+    pub fn is_branch(&self, kind: &str) -> bool {
+        self.branches.contains(&kind)
+    }
+
+    pub fn is_nesting(&self, kind: &str) -> bool {
+        self.nesting.contains(&kind)
+    }
+
+    pub fn is_exit(&self, kind: &str) -> bool {
+        self.exits.contains(&kind)
+    }
+
+    pub fn is_block(&self, kind: &str) -> bool {
+        self.blocks.contains(&kind)
+    }
+
+    pub fn is_loop(&self, kind: &str) -> bool {
+        self.loops.contains(&kind)
+    }
+}
+
+/// Per-language strategy encapsulating Tree-sitter grammar, indexing, and lint semantics.
+pub trait Analyzer: Sync {
+    fn grammar(&self) -> Language;
+    fn syntax(&self) -> &'static SyntaxKinds;
+    fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>);
+    fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool;
+
+    fn resolve_function_name<'a>(&self, node: Node<'a>) -> Option<Node<'a>> {
+        node.child_by_field_name("name")
+    }
+
+    fn has_boolean_return(&self, node: Node<'_>, bytes: &[u8]) -> bool {
+        let Some(ret_node) = node.child_by_field_name("return_type") else {
+            return false;
+        };
+        let Ok(text) = ret_node.utf8_text(bytes) else {
+            return false;
+        };
+        let trimmed = text
+            .trim()
+            .trim_start_matches(':')
+            .trim_start_matches("->")
+            .trim();
+        trimmed == "bool" || trimmed == "boolean"
+    }
+
+    fn is_self_param(&self, _param: Node<'_>, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn is_debug_print(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn check_safety(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    fn is_statement_exit_if(&self, _node: Node<'_>) -> bool {
+        false
+    }
+
+    fn is_test_module(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn is_line_comment(&self, trimmed: &str) -> bool {
+        trimmed.starts_with("//")
+    }
+
+    fn is_hoisted_decl(&self, _node: Node<'_>) -> bool {
+        false
+    }
+
+    fn is_non_value_ref(&self, _node: Node<'_>, _parent: Node<'_>) -> bool {
+        false
+    }
+
+    fn has_format_string_refs(&self) -> bool {
+        false
+    }
+
+    fn collect_local_bindings(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
+    }
+
+    fn collect_import_bindings(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<ImportBinding> {
+        Vec::new()
+    }
+
+    fn collect_private_functions(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
+    }
+}
+
+pub fn analyzer_for(kind: LanguageKind) -> &'static dyn Analyzer {
+    match kind {
+        LanguageKind::Rust => &rust::RUST,
+        LanguageKind::TypeScript => &script::TYPESCRIPT,
+        LanguageKind::Tsx => &script::TSX,
+        LanguageKind::JavaScript => &script::JAVASCRIPT,
+        LanguageKind::Python => &python::PYTHON,
+    }
+}
+
+pub fn kind_for_extension(ext: &str) -> Option<LanguageKind> {
+    match ext {
+        "rs" => Some(LanguageKind::Rust),
+        "ts" | "mts" | "cts" => Some(LanguageKind::TypeScript),
+        "tsx" => Some(LanguageKind::Tsx),
+        "js" | "mjs" | "cjs" | "jsx" => Some(LanguageKind::JavaScript),
+        "py" => Some(LanguageKind::Python),
+        _ => None,
+    }
+}
+
+pub fn path_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+pub fn is_supported_code_file(path: &Path) -> bool {
+    let ext = path_extension(path);
+    kind_for_extension(&ext).is_some() || markup::is_markup_extension(&ext)
+}
+
+pub fn resolve_source_units(path: &Path, source: &str) -> Vec<SourceUnit> {
+    let ext = path_extension(path);
+    if let Some(kind) = kind_for_extension(&ext) {
+        return vec![SourceUnit {
+            kind,
+            code: source.to_string(),
+            line_offset: 0,
+        }];
+    }
+    if markup::is_markup_extension(&ext) {
+        return markup::extract_embedded_units(&ext, source);
+    }
+    Vec::new()
+}
+
+pub fn parse_source(analyzer: &dyn Analyzer, source: &str) -> Option<Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&analyzer.grammar()).ok()?;
+    parser.parse(source, None)
+}
