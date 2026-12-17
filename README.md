@@ -1,26 +1,24 @@
 # alterlife-lint
 
-Fast polyglot linter and AST symbol indexer packaged as a single static binary -- no Node, Python, or per-language runtime needed in CI.
+Single static Tree-sitter binary for **code hygiene linting** and **AST symbol/import indexing** across Rust, TypeScript/TSX, JavaScript/JSX, Python, Astro/Svelte, and Markdown -- no Node, Python, or LSP required.
 
-Checks **Rust**, **TypeScript/TSX**, **JavaScript/JSX**, **Python**, **Astro/Svelte** (`<script>` and frontmatter), and **Markdown/config** files for control-flow complexity, safety, naming hygiene, and comment discipline.
+## Two Tools in One Binary
+
+1. **`lint` (CI & Local Quality Gate)** -- catches high complexity, deep nesting, oversized functions, vague naming, debug prints, `TODO`s, and unsafe patterns ([rule reference](docs/rules.md)).
+2. **`index` (Polyglot AST Graph)** -- emits top-level symbol definitions and imports per file as JSON for dependency tracing, code search, and LLM agent context.
 
 ## Install
 
-### Nix
-
 ```sh
+# Nix
 nix run github:alterlife/alterlife-lint -- lint .
-# or add to your profile:
 nix profile add github:alterlife/alterlife-lint
-```
 
-### Cargo
-
-```sh
+# Cargo
 cargo install --git https://github.com/alterlife/alterlife-lint
 ```
 
-### GitHub Actions
+GitHub Actions:
 
 ```yaml
 - uses: alterlife/alterlife-lint@main
@@ -30,10 +28,11 @@ cargo install --git https://github.com/alterlife/alterlife-lint
 
 ## Usage
 
-### Lint (`--profile strict` by default)
+### `lint` (`--profile strict` by default)
 
 ```sh
 alterlife-lint lint .
+alterlife-lint lint --profile standard .
 ```
 
 ```text
@@ -41,27 +40,27 @@ src/router.ts:18:1: [max-complexity] Cyclomatic complexity is 9 (max 7) (error)
 src/router.ts:24:3: [no-debug-print] Debug print found outside tests (error)
 ```
 
-Use `--profile standard` to downgrade size, complexity, and naming checks to warnings while keeping safety and correctness errors:
+Exit codes: `0` clean (or warnings only), `1` errors found, `2` invalid arguments or config.
 
-```sh
-alterlife-lint lint --profile standard .
-```
-
-Exit codes: `0` clean (or warnings only), `1` error diagnostics found, `2` invalid arguments or unreadable config.
-
-See [docs/rules.md](docs/rules.md) for all rule IDs, defaults, and test exemptions.
-
-### AST Index
-
-Extracts top-level symbols and imports per file as JSON:
+### `index`
 
 ```sh
 alterlife-lint index src/
 ```
 
+```json
+[
+  {
+    "path": "src/router.ts",
+    "imports": [{ "module": "./auth", "symbol": "verifyToken", "line": 1 }],
+    "symbols": [{ "name": "createRouter", "kind": "function", "line": 12 }]
+  }
+]
+```
+
 ## Configuration (`alterlife-lint.toml`)
 
-Discovered automatically in ancestor directories, or passed via `--config`:
+Auto-discovered in ancestor directories, or passed via `--config`:
 
 ```toml
 profile = "strict"
@@ -72,14 +71,9 @@ no-debug-print = "warn"
 single-letter-id = "off"
 
 [limits]
-max_file_lines = 500
-max_function_lines = 50
-max_statements = 20
 max_complexity = 7
 max_nesting = 3
-max_params = 4
-max_returns = 4
-max_comment_pct = 15
+max_function_lines = 50
 
 [naming]
 allow_identifiers = ["cfg"]
