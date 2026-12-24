@@ -233,17 +233,17 @@ fn compute_cognitive_complexity(body: Node<'_>, syntax: &SyntaxKinds, bytes: &[u
 fn walk_cognitive(
     node: Node<'_>,
     nesting: usize,
-    prev_op: Option<&str>,
+    previous_operator: Option<&str>,
     walk: &mut CognitiveWalk<'_>,
 ) {
     if walk.syntax.is_function(node.kind()) {
         return;
     }
-    if let Some(op) = logical_op_token(node, walk.syntax, walk.bytes) {
-        if prev_op != Some(op) {
+    if let Some(operator) = logical_op_token(node, walk.syntax, walk.bytes) {
+        if previous_operator != Some(operator) {
             walk.total += 1;
         }
-        walk_children_cognitive(node, nesting, Some(op), walk);
+        walk_children_cognitive(node, nesting, Some(operator), walk);
         return;
     }
     if is_if_node(node.kind()) {
@@ -266,14 +266,14 @@ fn visit_if_cognitive(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'
         visit_python_if(node, nesting, walk);
         return;
     }
-    if let Some(cond) = node.child_by_field_name("condition") {
-        walk_cognitive(cond, nesting, None, walk);
+    if let Some(condition) = node.child_by_field_name("condition") {
+        walk_cognitive(condition, nesting, None, walk);
     }
-    if let Some(cons) = node.child_by_field_name("consequence") {
-        walk_cognitive(cons, nesting + 1, None, walk);
+    if let Some(consequence) = node.child_by_field_name("consequence") {
+        walk_cognitive(consequence, nesting + 1, None, walk);
     }
-    if let Some(alt) = node.child_by_field_name("alternative") {
-        visit_else_alternative(alt, nesting, walk);
+    if let Some(alternative) = node.child_by_field_name("alternative") {
+        visit_else_alternative(alternative, nesting, walk);
     }
 }
 
@@ -294,11 +294,11 @@ fn visit_python_if(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>)
         match child.kind() {
             "elif_clause" => {
                 walk.total += 1;
-                if let Some(cond) = child.child_by_field_name("condition") {
-                    walk_cognitive(cond, nesting, None, walk);
+                if let Some(condition) = child.child_by_field_name("condition") {
+                    walk_cognitive(condition, nesting, None, walk);
                 }
-                if let Some(cons) = child.child_by_field_name("consequence") {
-                    walk_cognitive(cons, nesting + 1, None, walk);
+                if let Some(consequence) = child.child_by_field_name("consequence") {
+                    walk_cognitive(consequence, nesting + 1, None, walk);
                 }
             }
             "else_clause" => {
@@ -306,12 +306,12 @@ fn visit_python_if(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>)
                 walk_children_cognitive(child, nesting + 1, None, walk);
             }
             _ => {
-                let is_cond = node
+                let is_condition = node
                     .child_by_field_name("condition")
                     .is_some_and(|condition| condition.id() == child.id());
                 walk_cognitive(
                     child,
-                    if is_cond { nesting } else { nesting + 1 },
+                    if is_condition { nesting } else { nesting + 1 },
                     None,
                     walk,
                 );
@@ -352,12 +352,12 @@ fn is_if_alternative(parent: Node<'_>, child: Node<'_>) -> bool {
 fn walk_children_cognitive(
     node: Node<'_>,
     nesting: usize,
-    prev_op: Option<&str>,
+    previous_operator: Option<&str>,
     walk: &mut CognitiveWalk<'_>,
 ) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_cognitive(child, nesting, prev_op, walk);
+        walk_cognitive(child, nesting, previous_operator, walk);
     }
 }
 
@@ -391,10 +391,13 @@ fn logical_op_token<'a>(node: Node<'_>, syntax: &SyntaxKinds, bytes: &'a [u8]) -
     if syntax.logical_operator_tokens.is_empty() || node.kind() != "binary_expression" {
         return None;
     }
-    let op = node
+    let operator = node
         .child_by_field_name("operator")
         .and_then(|op_node| op_node.utf8_text(bytes).ok())?;
-    syntax.logical_operator_tokens.contains(&op).then_some(op)
+    syntax
+        .logical_operator_tokens
+        .contains(&operator)
+        .then_some(operator)
 }
 
 #[cfg(test)]
@@ -471,13 +474,13 @@ mod tests {
 
         let rs_else_nested =
             "fn f(a: bool, b: bool, c: bool) { if a { if b {} } else { if c {} } }\n";
-        let n_tree = parse_source(&RUST, rs_else_nested).unwrap();
-        let n_body = find_first_fn(n_tree.root_node(), RUST.syntax())
+        let nested_tree = parse_source(&RUST, rs_else_nested).unwrap();
+        let nested_body = find_first_fn(nested_tree.root_node(), RUST.syntax())
             .unwrap()
             .child_by_field_name("body")
             .unwrap();
         assert_eq!(
-            compute_cognitive_complexity(n_body, RUST.syntax(), rs_else_nested.as_bytes()),
+            compute_cognitive_complexity(nested_body, RUST.syntax(), rs_else_nested.as_bytes()),
             6
         );
 

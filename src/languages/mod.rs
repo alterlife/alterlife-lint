@@ -215,6 +215,10 @@ pub trait Analyzer: Sync {
     fn collect_private_functions(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
         Vec::new()
     }
+
+    fn allowed_test_identifiers(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 pub fn analyzer_for(kind: LanguageKind) -> &'static dyn Analyzer {

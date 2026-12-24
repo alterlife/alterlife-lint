@@ -32,8 +32,8 @@ fn extract_export_statement(node: Node<'_>, sink: &mut IndexSink<'_>) {
     if node.child_by_field_name("source").is_some() {
         extract_reexport(node, sink);
     }
-    if let Some(decl) = node.child_by_field_name("declaration") {
-        visit_top_level(decl, sink);
+    if let Some(declaration) = node.child_by_field_name("declaration") {
+        visit_top_level(declaration, sink);
     }
 }
 

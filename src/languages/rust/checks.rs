@@ -26,9 +26,16 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
     ) {
         return node.kind() == "identifier";
     }
+    if parent.kind() == "tuple_struct_pattern" {
+        return node.kind() == "identifier"
+            && parent
+                .child_by_field_name("type")
+                .is_none_or(|type_node| type_node.id() != node.id());
+    }
     matches!(
         parent.kind(),
         "let_declaration"
+            | "let_condition"
             | "parameter"
             | "function_item"
             | "struct_item"
@@ -55,13 +62,13 @@ pub(super) fn is_suppressed_attr(node: Node<'_>, bytes: &[u8]) -> bool {
         return false;
     }
     let mut cursor = node.walk();
-    let Some(attr) = node
+    let Some(attribute) = node
         .named_children(&mut cursor)
         .find(|child| child.kind() == "attribute")
     else {
         return false;
     };
-    is_allow_attribute(attr, bytes)
+    is_allow_attribute(attribute, bytes)
 }
 
 fn is_allow_attribute(attribute: Node<'_>, bytes: &[u8]) -> bool {

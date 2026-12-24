@@ -41,13 +41,13 @@ fn call_chain_len(mut node: Node<'_>) -> usize {
             break;
         }
         depth += 1;
-        let Some(recv) = callee
+        let Some(receiver) = callee
             .child_by_field_name("value")
             .or_else(|| callee.child_by_field_name("object"))
         else {
             break;
         };
-        node = recv;
+        node = receiver;
     }
     depth
 }

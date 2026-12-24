@@ -75,8 +75,8 @@ fn run_index_command(paths: &[PathBuf]) -> ExitCode {
             println!("{json}");
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            eprintln!("Error indexing paths: {err}");
+        Err(error) => {
+            eprintln!("Error indexing paths: {error}");
             ExitCode::from(2)
         }
     }
@@ -90,8 +90,8 @@ fn run_lint_command(
 ) -> ExitCode {
     match lint::run_lint(paths, config_path, profile) {
         Ok(report) => print_lint_report(format, &report),
-        Err(err) => {
-            eprintln!("Error running lint: {err}");
+        Err(error) => {
+            eprintln!("Error running lint: {error}");
             ExitCode::from(2)
         }
     }
@@ -119,8 +119,8 @@ fn print_json_report(report: &lint::LintReport) -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Err(err) => {
-            eprintln!("Error serializing lint report: {err}");
+        Err(error) => {
+            eprintln!("Error serializing lint report: {error}");
             ExitCode::from(2)
         }
     }

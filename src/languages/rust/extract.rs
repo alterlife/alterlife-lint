@@ -40,9 +40,9 @@ fn rust_symbol_kind(node_kind: &str) -> Option<&'static str> {
 }
 
 fn extract_use_decl(node: Node<'_>, sink: &mut IndexSink<'_>) {
-    if let Some(arg) = node.child_by_field_name("argument") {
+    if let Some(argument) = node.child_by_field_name("argument") {
         let line = node.start_position().row + 1 + sink.line_offset;
-        extract_use_tree(arg, sink, "", line);
+        extract_use_tree(argument, sink, "", line);
     }
 }
 

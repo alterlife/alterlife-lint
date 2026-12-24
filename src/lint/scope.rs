@@ -10,6 +10,7 @@ struct ScopeEntry {
 
 struct ScopeFrame {
     emit_unused: bool,
+    is_function_boundary: bool,
     entries: Vec<ScopeEntry>,
     deferred_refs: Vec<String>,
     excluded: HashSet<String>,
@@ -30,13 +31,21 @@ impl ScopeTracker {
         }
     }
 
-    pub(super) fn push_frame(&mut self, emit_unused: bool) {
-        self.push_frame_with_excluded(emit_unused, Vec::new());
+    pub(super) fn push_block_frame(&mut self) {
+        let emit_unused = self.frames.last().is_some_and(|frame| frame.emit_unused);
+        self.frames.push(ScopeFrame {
+            emit_unused,
+            is_function_boundary: false,
+            entries: Vec::new(),
+            deferred_refs: Vec::new(),
+            excluded: HashSet::new(),
+        });
     }
 
     pub(super) fn push_frame_with_excluded(&mut self, emit_unused: bool, excluded: Vec<String>) {
         self.frames.push(ScopeFrame {
             emit_unused,
+            is_function_boundary: true,
             entries: Vec::new(),
             deferred_refs: Vec::new(),
             excluded: excluded.into_iter().collect(),
@@ -49,12 +58,12 @@ impl ScopeTracker {
     }
 
     pub(super) fn declare_in_function(&mut self, site: BindingSite) {
-        let fn_frame_idx = self.nested_fn_boundary();
-        self.declare_at(fn_frame_idx, site, false);
+        let function_frame_index = self.nested_fn_boundary();
+        self.declare_at(function_frame_index, site, false);
     }
 
-    fn declare_at(&mut self, frame_idx: usize, site: BindingSite, allow_shadowing: bool) {
-        let Some(frame) = self.frames.get_mut(frame_idx) else {
+    fn declare_at(&mut self, frame_index: usize, site: BindingSite, allow_shadowing: bool) {
+        let Some(frame) = self.frames.get_mut(frame_index) else {
             return;
         };
         if frame.excluded.contains(&site.name) {
@@ -78,8 +87,8 @@ impl ScopeTracker {
             0
         };
         for frame in self.frames[stop_at..].iter_mut().rev() {
-            if let Some(entry_idx) = find_entry_index(&frame.entries, name) {
-                frame.entries[entry_idx].used = true;
+            if let Some(entry_index) = find_entry_index(&frame.entries, name) {
+                frame.entries[entry_index].used = true;
                 return;
             }
         }
@@ -93,7 +102,7 @@ impl ScopeTracker {
     fn nested_fn_boundary(&self) -> usize {
         self.frames
             .iter()
-            .rposition(|frame| !frame.emit_unused)
+            .rposition(|frame| frame.is_function_boundary && !frame.emit_unused)
             .unwrap_or(0)
     }
 
@@ -103,8 +112,8 @@ impl ScopeTracker {
         };
         let mut unresolved = Vec::new();
         for name in frame.deferred_refs {
-            if let Some(entry_idx) = find_entry_index(&frame.entries, &name) {
-                frame.entries[entry_idx].used = true;
+            if let Some(entry_index) = find_entry_index(&frame.entries, &name) {
+                frame.entries[entry_index].used = true;
             } else {
                 unresolved.push(name);
             }

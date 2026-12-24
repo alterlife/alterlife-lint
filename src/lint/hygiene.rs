@@ -166,16 +166,31 @@ fn is_rust_cli_entrypoint(path: &std::path::Path) -> bool {
         .filter(|component| !matches!(component, std::path::Component::CurDir))
         .filter_map(|component| component.as_os_str().to_str())
         .collect();
-    if parts == ["main.rs"] || parts.last() == Some(&"build.rs") {
-        return true;
-    }
-    if parts.ends_with(&["src", "main.rs"]) {
-        return true;
-    }
-    let is_example = parts.len() >= 2
+    let is_build_script = parts.last() == Some(&"build.rs") && !parts.contains(&"src");
+    parts == ["main.rs"]
+        || is_build_script
+        || parts.ends_with(&["src", "main.rs"])
+        || is_cargo_bin_entry(&parts)
+        || is_cargo_example_entry(&parts)
+}
+
+fn is_cargo_bin_entry(parts: &[&str]) -> bool {
+    let direct_bin = parts.len() >= 3 && parts[parts.len() - 3..parts.len() - 1] == ["src", "bin"];
+    let nested_bin = parts.len() >= 4
+        && parts[parts.len() - 4..parts.len() - 2] == ["src", "bin"]
+        && parts.last() == Some(&"main.rs");
+    direct_bin || nested_bin
+}
+
+fn is_cargo_example_entry(parts: &[&str]) -> bool {
+    let direct_example = parts.len() >= 2
         && parts[parts.len() - 2] == "examples"
-        && !(parts.len() >= 3 && parts[parts.len() - 3] == "src");
-    (parts.len() >= 3 && parts[parts.len() - 3..parts.len() - 1] == ["src", "bin"]) || is_example
+        && parts.get(parts.len().wrapping_sub(3)) != Some(&"src");
+    let nested_example = parts.len() >= 3
+        && parts[parts.len() - 3] == "examples"
+        && parts.last() == Some(&"main.rs")
+        && parts.get(parts.len().wrapping_sub(4)) != Some(&"src");
+    direct_example || nested_example
 }
 
 fn is_inside_python_main(node: Node<'_>, bytes: &[u8]) -> bool {
@@ -248,7 +263,20 @@ fn is_narration_comment(raw: &str) -> bool {
         "per review",
     ]
     .iter()
-    .any(|phrase| lower.contains(phrase))
+    .any(|phrase| contains_phrase_with_boundary(&lower, phrase))
+}
+
+fn contains_phrase_with_boundary(text: &str, phrase: &str) -> bool {
+    let mut search_from = 0;
+    while let Some(relative_index) = text[search_from..].find(phrase) {
+        let start = search_from + relative_index;
+        let has_boundary = start == 0 || !text.as_bytes()[start - 1].is_ascii_alphanumeric();
+        if has_boundary {
+            return true;
+        }
+        search_from = start + 1;
+    }
+    false
 }
 
 fn is_numbered_step_prefix(lower: &str) -> bool {
@@ -350,7 +378,7 @@ mod tests {
         let tree = parse_source(&PYTHON, source).unwrap();
         let config = LintConfig::default();
         let mut prod = LintSession::new(&config, Path::new("app.py"));
-        let mut test_sess = LintSession::new(&config, Path::new("tests/test_app.py"));
+        let mut test_session = LintSession::new(&config, Path::new("tests/test_app.py"));
         let prod_ctx = AstContext {
             analyzer: &PYTHON,
             bytes: source.as_bytes(),
@@ -369,7 +397,7 @@ mod tests {
                     column: 1,
                 };
                 check_comment(child, &prod_ctx, position, &mut prod);
-                check_comment(child, &test_ctx, position, &mut test_sess);
+                check_comment(child, &test_ctx, position, &mut test_session);
             }
         }
         let prod_rules: Vec<(&str, usize)> = prod
@@ -386,19 +414,29 @@ mod tests {
                 ("no-narration-comment", 4),
             ]
         );
-        assert!(!test_sess
+        assert!(!test_session
             .diagnostics
             .iter()
-            .any(|diag| diag.rule == "no-suppression"));
+            .any(|diagnostic| diagnostic.rule == "no-suppression"));
+    }
+
+    #[test]
+    fn recognizes_cli_entrypoints_and_narration_word_boundaries() {
+        assert!(!is_narration_comment("// prefix for relative paths"));
+        assert!(!is_narration_comment("// unchanged to avoid churn"));
+        assert!(!is_narration_comment("// proper review required"));
         assert!(is_rust_cli_entrypoint(Path::new("./main.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("src/main.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("src/bin/tool.rs")));
+        assert!(is_rust_cli_entrypoint(Path::new("src/bin/tool/main.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("build.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("examples/demo.rs")));
+        assert!(is_rust_cli_entrypoint(Path::new("examples/demo/main.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("/repo/examples/demo.rs")));
         assert!(is_rust_cli_entrypoint(Path::new(
             "crates/foo/examples/demo.rs"
         )));
+        assert!(!is_rust_cli_entrypoint(Path::new("src/build.rs")));
         assert!(!is_rust_cli_entrypoint(Path::new("src/sub/main.rs")));
         assert!(!is_rust_cli_entrypoint(Path::new("src/examples/lib.rs")));
     }
@@ -408,16 +446,16 @@ mod tests {
         let config = LintConfig::default();
         let py_main = "def main():\n  print('ok')\ndef helper():\n  print('bad')\n";
         let main_tree = parse_source(&PYTHON, py_main).unwrap();
-        let mut main_sess = LintSession::new(&config, Path::new("cli.py"));
+        let mut main_session = LintSession::new(&config, Path::new("cli.py"));
         let main_ctx = AstContext {
             analyzer: &PYTHON,
             bytes: py_main.as_bytes(),
             line_offset: 0,
             in_tests: false,
         };
-        walk_check(main_tree.root_node(), &main_ctx, &mut main_sess);
-        assert_eq!(main_sess.diagnostics.len(), 1);
-        assert_eq!(main_sess.diagnostics[0].rule, "no-debug-print");
+        walk_check(main_tree.root_node(), &main_ctx, &mut main_session);
+        assert_eq!(main_session.diagnostics.len(), 1);
+        assert_eq!(main_session.diagnostics[0].rule, "no-debug-print");
     }
 
     #[test]

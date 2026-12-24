@@ -126,4 +126,8 @@ impl Analyzer for Python {
     fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
         unused::collect_private_functions(root, bytes)
     }
+
+    fn allowed_test_identifiers(&self) -> &'static [&'static str] {
+        &["tmp_path"]
+    }
 }

@@ -36,7 +36,7 @@ alterlife-lint lint --profile standard .
 ```
 
 ```text
-src/router.ts:18:1: [max-complexity] Cyclomatic complexity is 9 (max 7) (error)
+src/router.ts:18:1: [max-complexity] Cyclomatic complexity is 11 (max 10) (error)
 src/router.ts:24:3: [no-debug-print] Debug print found outside tests (error)
 ```
 
@@ -71,9 +71,11 @@ no-debug-print = "warn"
 single-letter-id = "off"
 
 [limits]
-max_complexity = 7
+max_complexity = 10
 max_nesting = 3
-max_function_lines = 50
+max_function_lines = 75
+max_cognitive_complexity = 15
+max_chain_depth = 5
 
 [naming]
 allow_identifiers = ["cfg"]

@@ -175,7 +175,7 @@ pub fn check_binding_identifier(
         return;
     }
 
-    if ast_ctx.in_tests && name == "tmp_path" {
+    if ast_ctx.in_tests && ast_ctx.analyzer.allowed_test_identifiers().contains(&name) {
         return;
     }
     if is_transition_name(name) {
@@ -285,11 +285,11 @@ fn is_ticket_test_name(name: &str) -> bool {
 
 fn has_marker_with_digits(raw: &[u8], lower: &[u8], marker: &[u8]) -> bool {
     let mut offset = 0;
-    while let Some(rel) = lower[offset..]
+    while let Some(relative_index) = lower[offset..]
         .windows(marker.len())
         .position(|window| window == marker)
     {
-        let start = offset + rel;
+        let start = offset + relative_index;
         let boundary = start == 0
             || !raw[start - 1].is_ascii_alphanumeric()
             || raw[start].is_ascii_uppercase();
@@ -303,7 +303,7 @@ fn has_marker_with_digits(raw: &[u8], lower: &[u8], marker: &[u8]) -> bool {
 
 fn starts_with_optional_sep_digit(tail: &[u8]) -> bool {
     match tail.first() {
-        Some(ch) if ch.is_ascii_digit() => true,
+        Some(byte) if byte.is_ascii_digit() => true,
         Some(b'_' | b'-') => tail.get(1).is_some_and(u8::is_ascii_digit),
         _ => false,
     }

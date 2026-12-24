@@ -81,8 +81,8 @@ fn walk_scoped_node(
         if let Some(rhs) = node.child_by_field_name(value_field) {
             walk_scoped_node(rhs, ast_ctx, tracker, session, false);
         }
-        if let Some(alt) = node.child_by_field_name("alternative") {
-            walk_scoped_node(alt, ast_ctx, tracker, session, false);
+        if let Some(alternative) = node.child_by_field_name("alternative") {
+            walk_scoped_node(alternative, ast_ctx, tracker, session, false);
         }
         walk_decl_target_reads(node, ast_ctx, tracker, session);
         let is_fn_scoped = analyzer.is_function_scoped_decl(node);
@@ -96,7 +96,7 @@ fn walk_scoped_node(
         return;
     }
     if !is_root_body && analyzer.is_scope_boundary(node.kind()) {
-        tracker.push_frame(true);
+        tracker.push_block_frame();
         walk_scoped_children(node, ast_ctx, tracker, session);
         tracker.pop_frame(ast_ctx.line_offset, session);
         return;
@@ -146,11 +146,11 @@ fn walk_decl_target_reads(
     let target = node
         .child_by_field_name("left")
         .or_else(|| node.child_by_field_name("name"));
-    let Some(lhs) = target.filter(|child| child.kind() != "identifier") else {
+    let Some(target_pattern) = target.filter(|child| child.kind() != "identifier") else {
         return;
     };
     let mut read_nodes = Vec::new();
-    collect_pattern_read_nodes(lhs, &mut read_nodes);
+    collect_pattern_read_nodes(target_pattern, &mut read_nodes);
     for read_node in read_nodes {
         walk_scoped_node(read_node, ast_ctx, tracker, session, false);
     }

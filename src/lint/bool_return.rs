@@ -70,7 +70,7 @@ fn collect_return_exprs<'a>(
     }
     if node.kind().starts_with("return_") {
         match node.named_child(0) {
-            Some(expr) => out.push(expr),
+            Some(expression) => out.push(expression),
             None => *saw_bare_return = true,
         }
         return;
@@ -179,8 +179,8 @@ fn is_boolean_expr(expression: Node<'_>, bytes: &[u8]) -> bool {
             .is_some_and(|inner| is_boolean_expr(inner, bytes)),
         "unary_expression" => expression
             .child_by_field_name("operator")
-            .and_then(|op| op.utf8_text(bytes).ok())
-            .is_some_and(|op| op == "!"),
+            .and_then(|operator| operator.utf8_text(bytes).ok())
+            .is_some_and(|operator| operator == "!"),
         "binary_expression" => is_bool_binary(expression, bytes),
         "call_expression" | "call" => is_bool_call(expression, bytes),
         _ => false,
@@ -188,16 +188,19 @@ fn is_boolean_expr(expression: Node<'_>, bytes: &[u8]) -> bool {
 }
 
 fn is_bool_binary(expression: Node<'_>, bytes: &[u8]) -> bool {
-    let Some(op) = expression
+    let Some(operator) = expression
         .child_by_field_name("operator")
         .and_then(|node| node.utf8_text(bytes).ok())
     else {
         return false;
     };
-    if matches!(op, "==" | "===" | "!=" | "!==" | "<" | "<=" | ">" | ">=") {
+    if matches!(
+        operator,
+        "==" | "===" | "!=" | "!==" | "<" | "<=" | ">" | ">="
+    ) {
         return true;
     }
-    if matches!(op, "&&" | "||") {
+    if matches!(operator, "&&" | "||") {
         let left_ok = expression
             .child_by_field_name("left")
             .is_some_and(|operand| is_boolean_expr(operand, bytes));
@@ -266,29 +269,29 @@ mod tests {
         }
 
         let js_gen = "function* gen() { yield true; return true; }\n";
-        let g_tree = parse_source(&JAVASCRIPT, js_gen).unwrap();
-        let g_ctx = AstContext {
+        let generator_tree = parse_source(&JAVASCRIPT, js_gen).unwrap();
+        let generator_context = AstContext {
             analyzer: &JAVASCRIPT,
             bytes: js_gen.as_bytes(),
             line_offset: 0,
             in_tests: false,
         };
         assert!(!has_inferred_boolean_return(
-            g_tree.root_node().named_child(0).unwrap(),
-            &g_ctx
+            generator_tree.root_node().named_child(0).unwrap(),
+            &generator_context
         ));
 
         let js_arrow = "const flag = x => x > 0;\n";
-        let a_tree = parse_source(&JAVASCRIPT, js_arrow).unwrap();
-        let statement = a_tree.root_node().named_child(0).unwrap();
+        let arrow_tree = parse_source(&JAVASCRIPT, js_arrow).unwrap();
+        let statement = arrow_tree.root_node().named_child(0).unwrap();
         let declaration = statement.named_child(0).unwrap();
         let arrow = declaration.child_by_field_name("value").unwrap();
-        let a_ctx = AstContext {
+        let arrow_context = AstContext {
             analyzer: &JAVASCRIPT,
             bytes: js_arrow.as_bytes(),
             line_offset: 0,
             in_tests: false,
         };
-        assert!(has_inferred_boolean_return(arrow, &a_ctx));
+        assert!(has_inferred_boolean_return(arrow, &arrow_context));
     }
 }

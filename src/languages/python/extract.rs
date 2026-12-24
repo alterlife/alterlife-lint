@@ -15,12 +15,12 @@ fn extract_top_level_symbols(root: Node<'_>, sink: &mut IndexSink<'_>) {
         } else {
             Some(child)
         };
-        let Some(decl) = target else {
+        let Some(declaration) = target else {
             continue;
         };
-        match decl.kind() {
-            "function_definition" => sink.push_named_symbol(decl, "function"),
-            "class_definition" => sink.push_named_symbol(decl, "class"),
+        match declaration.kind() {
+            "function_definition" => sink.push_named_symbol(declaration, "function"),
+            "class_definition" => sink.push_named_symbol(declaration, "class"),
             _ => {}
         }
     }

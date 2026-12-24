@@ -351,3 +351,83 @@ export function makeReader(outerFallback: { picked?: number }): () => number {
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn checks_rust_pattern_shadowing_and_single_nested_block_diagnostic() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-round5-scopes");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("shadow.rs"),
+        "pub fn sum_mapped(items: &[i32]) -> i32 { let value = 1; items.iter().map(|&value| value).sum() }\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("nested_block.ts"),
+        "export function outer(): void { function inner(flag: boolean): void { if (flag) { const unusedValue = 1; } } inner(true); }\n",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    let shadow_unused = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["rule"] == "unused-local"
+                && diagnostic["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("shadow.rs"))
+        })
+        .count();
+    let nested_unused = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["rule"] == "unused-local"
+                && diagnostic["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("nested_block.ts"))
+        })
+        .count();
+    assert_eq!(shadow_unused, 1, "{diagnostics:?}");
+    assert_eq!(nested_unused, 1, "{diagnostics:?}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn checks_rust_let_condition_and_python_only_tmp_path_exemption() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-round5-naming");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("let_cond.rs"),
+        "pub fn inspect(maybe_item: Option<i32>) -> i32 { if let Some(cond) = maybe_item { return cond; } 0 }\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("tmp_path.ts"),
+        "export function testTemp(): number { const tmp_path = 1; return tmp_path; }\n",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    let cond_flagged = diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "abbreviated-identifier"
+            && diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("'cond'"))
+    });
+    let fixture_name_flagged = diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "transition-identifier"
+            && diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("tmp_path.ts"))
+    });
+    assert!(cond_flagged, "{diagnostics:?}");
+    assert!(fixture_name_flagged, "{diagnostics:?}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}

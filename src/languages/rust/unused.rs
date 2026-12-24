@@ -38,8 +38,8 @@ pub(super) fn collect_decl_bindings(node: Node<'_>, bytes: &[u8]) -> Vec<Binding
         return Vec::new();
     }
     let mut out = Vec::new();
-    if let Some(pat) = node.child_by_field_name("pattern") {
-        push_simple_pattern(pat, bytes, &mut out);
+    if let Some(pattern) = node.child_by_field_name("pattern") {
+        push_pattern_bindings(pattern, bytes, &mut out);
     }
     out
 }
@@ -71,24 +71,45 @@ fn collect_param_bindings(params: Node<'_>, bytes: &[u8], out: &mut Vec<BindingS
         } else {
             Some(child)
         };
-        if let Some(pat) = pattern {
-            push_simple_pattern(pat, bytes, out);
+        if let Some(pattern_node) = pattern {
+            push_pattern_bindings(pattern_node, bytes, out);
         }
     }
 }
 
-fn push_simple_pattern(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let ident = if pattern.kind() == "mut_pattern" {
-        pattern.named_child(0)
-    } else {
-        Some(pattern)
-    };
-    let Some(target) = ident.filter(|node| node.kind() == "identifier") else {
+fn push_pattern_bindings(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
+    match pattern.kind() {
+        "identifier" => push_identifier_binding(pattern, bytes, out),
+        "mut_pattern" | "tuple_pattern" | "reference_pattern" | "ref_pattern" => {
+            push_nested_pattern_bindings(pattern, None, bytes, out);
+        }
+        "tuple_struct_pattern" => {
+            let type_id = pattern.child_by_field_name("type").map(|node| node.id());
+            push_nested_pattern_bindings(pattern, type_id, bytes, out);
+        }
+        _ => {}
+    }
+}
+
+fn push_identifier_binding(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
+    let Some(site) = make_binding_site(pattern, bytes) else {
         return;
     };
-    if let Some(site) = make_binding_site(target, bytes) {
-        if !site.name.starts_with('_') {
-            out.push(site);
+    if !site.name.starts_with('_') {
+        out.push(site);
+    }
+}
+
+fn push_nested_pattern_bindings(
+    pattern: Node<'_>,
+    skip_id: Option<usize>,
+    bytes: &[u8],
+    out: &mut Vec<BindingSite>,
+) {
+    let mut cursor = pattern.walk();
+    for child in pattern.named_children(&mut cursor) {
+        if child.kind() != "mutable_specifier" && Some(child.id()) != skip_id {
+            push_pattern_bindings(child, bytes, out);
         }
     }
 }
