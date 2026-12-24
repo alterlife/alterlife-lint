@@ -75,6 +75,10 @@ impl Analyzer for Python {
         checks::is_debug_print(node, bytes)
     }
 
+    fn is_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
+        checks::is_swallowed_error(node, bytes)
+    }
+
     fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
         node.kind() == "if_statement"
     }
@@ -87,8 +91,36 @@ impl Analyzer for Python {
         unused::is_non_value_ref(node, parent)
     }
 
-    fn collect_local_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused::collect_local_bindings(fn_node, bytes)
+    fn is_scope_boundary(&self, kind: &str) -> bool {
+        matches!(
+            kind,
+            "function_definition"
+                | "lambda"
+                | "list_comprehension"
+                | "dictionary_comprehension"
+                | "set_comprehension"
+                | "generator_expression"
+        )
+    }
+
+    fn allows_same_scope_shadowing(&self) -> bool {
+        false
+    }
+
+    fn decl_value_field(&self, kind: &str) -> Option<&'static str> {
+        (kind == "assignment").then_some("right")
+    }
+
+    fn collect_decl_bindings(&self, node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_decl_bindings(node, bytes)
+    }
+
+    fn collect_param_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_param_bindings(fn_node, bytes)
+    }
+
+    fn excluded_local_names(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<String> {
+        unused::collect_excluded_names(fn_node, bytes)
     }
 
     fn collect_import_bindings(&self, root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {

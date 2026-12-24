@@ -108,13 +108,123 @@ fn emit_function_name_warnings(
             format!("Function name '{name}' uses generic filler instead of domain action"),
         );
     }
-    if ast_ctx.analyzer.has_boolean_return(node, ast_ctx.bytes) && !is_predicate_name(name) {
+    let is_bool = ast_ctx.analyzer.has_boolean_return(node, ast_ctx.bytes)
+        || has_inferred_boolean_return(node, ast_ctx);
+    if is_bool && !is_predicate_name(name) {
         session.emit(
             pos,
             "boolean-predicate-name",
             format!("Boolean function '{name}' must read as a predicate (is/has/can/should/...)"),
         );
     }
+}
+
+fn has_inferred_boolean_return(fn_node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
+    if fn_node.kind() == "function_item" || fn_node.child_by_field_name("return_type").is_some() {
+        return false;
+    }
+    let Some(body) = fn_node.child_by_field_name("body") else {
+        return false;
+    };
+    let mut exprs = Vec::new();
+    collect_return_exprs(body, ast_ctx.analyzer.syntax(), &mut exprs);
+    if exprs.is_empty()
+        && fn_node.kind() == "arrow_function"
+        && !ast_ctx.analyzer.syntax().is_block(body.kind())
+    {
+        exprs.push(body);
+    }
+    !exprs.is_empty()
+        && exprs
+            .iter()
+            .all(|expr| is_boolean_expr(*expr, ast_ctx.bytes))
+}
+
+fn collect_return_exprs<'a>(
+    node: Node<'a>,
+    syntax: &crate::languages::SyntaxKinds,
+    out: &mut Vec<Node<'a>>,
+) {
+    if syntax.is_function(node.kind()) {
+        return;
+    }
+    if node.kind().starts_with("return_") {
+        if let Some(expr) = node.named_child(0) {
+            out.push(expr);
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_return_exprs(child, syntax, out);
+    }
+}
+
+fn is_boolean_expr(expr: Node<'_>, bytes: &[u8]) -> bool {
+    match expr.kind() {
+        "true" | "false" | "boolean_literal" | "comparison_operator" | "not_operator" => true,
+        "parenthesized_expression" => expr
+            .named_child(0)
+            .is_some_and(|inner| is_boolean_expr(inner, bytes)),
+        "unary_expression" => expr
+            .child_by_field_name("operator")
+            .and_then(|op| op.utf8_text(bytes).ok())
+            .is_some_and(|op| op == "!"),
+        "binary_expression" => is_bool_binary(expr, bytes),
+        "call_expression" | "call" => is_bool_call(expr, bytes),
+        _ => false,
+    }
+}
+
+fn is_bool_binary(expr: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(op) = expr
+        .child_by_field_name("operator")
+        .and_then(|node| node.utf8_text(bytes).ok())
+    else {
+        return false;
+    };
+    if matches!(op, "==" | "===" | "!=" | "!==" | "<" | "<=" | ">" | ">=") {
+        return true;
+    }
+    if matches!(op, "&&" | "||") {
+        let left_ok = expr
+            .child_by_field_name("left")
+            .is_some_and(|n| is_boolean_expr(n, bytes));
+        let right_ok = expr
+            .child_by_field_name("right")
+            .is_some_and(|n| is_boolean_expr(n, bytes));
+        return left_ok && right_ok;
+    }
+    false
+}
+
+fn is_bool_call(expr: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(callee) = expr.child_by_field_name("function") else {
+        return false;
+    };
+    let name = callee
+        .child_by_field_name("field")
+        .or_else(|| callee.child_by_field_name("property"))
+        .or_else(|| callee.child_by_field_name("attribute"))
+        .unwrap_or(callee);
+    name.utf8_text(bytes).ok().is_some_and(|txt| {
+        matches!(
+            txt,
+            "is_some"
+                | "is_none"
+                | "is_ok"
+                | "is_err"
+                | "is_empty"
+                | "contains"
+                | "starts_with"
+                | "ends_with"
+                | "includes"
+                | "startsWith"
+                | "endsWith"
+                | "isinstance"
+                | "issubclass"
+        )
+    })
 }
 
 fn is_vague_function_name(name: &str) -> bool {

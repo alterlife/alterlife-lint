@@ -38,11 +38,42 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
 }
 
 pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
-    node.kind() == "macro_invocation"
+    macro_name(node, bytes) == Some("dbg")
+}
+
+pub(super) fn is_cli_stdio_print(node: Node<'_>, bytes: &[u8]) -> bool {
+    matches!(macro_name(node, bytes), Some("println" | "eprintln"))
+}
+
+pub(super) fn is_suppressed_attr(node: Node<'_>, bytes: &[u8]) -> bool {
+    if !matches!(node.kind(), "attribute_item" | "inner_attribute_item") {
+        return false;
+    }
+    node.utf8_text(bytes)
+        .ok()
+        .is_some_and(|raw| raw.contains("allow("))
+}
+
+pub(super) fn is_swallowed_error(node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
+    if is_field_call(node, bytes, "expect") {
+        return Some(".expect() panics instead of propagating error");
+    }
+    if node.kind() == "expression_statement"
         && node
-            .child_by_field_name("macro")
-            .and_then(|mac_node| mac_node.utf8_text(bytes).ok())
-            == Some("dbg")
+            .named_child(0)
+            .is_some_and(|inner| is_field_call(inner, bytes, "ok"))
+    {
+        return Some("Discarded .ok() result swallows error");
+    }
+    None
+}
+
+fn macro_name<'a>(node: Node<'_>, bytes: &'a [u8]) -> Option<&'a str> {
+    if node.kind() != "macro_invocation" {
+        return None;
+    }
+    node.child_by_field_name("macro")
+        .and_then(|mac_node| mac_node.utf8_text(bytes).ok())
 }
 
 pub(super) fn check_safety(node: Node<'_>, bytes: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -103,6 +134,10 @@ fn is_unsafe_rust_fn(node: Node<'_>, bytes: &[u8]) -> bool {
 }
 
 fn is_unwrap_call(node: Node<'_>, bytes: &[u8]) -> bool {
+    is_field_call(node, bytes, "unwrap")
+}
+
+fn is_field_call(node: Node<'_>, bytes: &[u8], method: &str) -> bool {
     if node.kind() != "call_expression" {
         return false;
     }
@@ -114,7 +149,7 @@ fn is_unwrap_call(node: Node<'_>, bytes: &[u8]) -> bool {
     }
     func.child_by_field_name("field")
         .and_then(|field| field.utf8_text(bytes).ok())
-        == Some("unwrap")
+        == Some(method)
 }
 
 #[cfg(test)]

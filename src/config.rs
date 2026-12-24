@@ -38,9 +38,11 @@ pub struct LimitsConfig {
     pub max_function_lines: usize,
     pub max_statements: usize,
     pub max_complexity: usize,
+    pub max_cognitive_complexity: usize,
     pub max_nesting: usize,
     pub max_params: usize,
     pub max_returns: usize,
+    pub max_chain_depth: usize,
     pub max_comment_pct: usize,
 }
 
@@ -48,12 +50,14 @@ impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
             max_file_lines: 500,
-            max_function_lines: 50,
-            max_statements: 20,
-            max_complexity: 7,
+            max_function_lines: 75,
+            max_statements: 30,
+            max_complexity: 10,
+            max_cognitive_complexity: 15,
             max_nesting: 3,
-            max_params: 4,
+            max_params: 5,
             max_returns: 4,
+            max_chain_depth: 5,
             max_comment_pct: 15,
         }
     }
@@ -84,20 +88,27 @@ const CORE_ERROR_RULES: &[&str] = &[
     "section-divider-comment",
     "no-unsafe",
     "no-unwrap",
+    "no-suppression",
     "transition-identifier",
     "gof-pattern-name",
 ];
 
 const STRICT_QUALITY_RULES: &[&str] = &[
+    "max-file-lines",
+    "max-comment-ratio",
     "max-function-lines",
     "max-statements",
     "max-complexity",
+    "max-cognitive-complexity",
     "max-nesting",
     "max-params",
     "max-returns",
+    "max-chain-depth",
     "no-else-after-return",
     "no-redundant-boolean",
     "no-commented-code",
+    "no-narration-comment",
+    "no-swallowed-error",
     "no-debug-print",
     "vague-identifier",
     "vague-function-name",
@@ -109,8 +120,6 @@ const STRICT_QUALITY_RULES: &[&str] = &[
     "unused-import",
     "unused-private-fn",
 ];
-
-const ADVISORY_RULES: &[&str] = &["max-file-lines", "max-comment-ratio"];
 
 impl Default for LintConfig {
     fn default() -> Self {
@@ -143,9 +152,6 @@ fn build_default_rules(profile: Profile) -> HashMap<String, Severity> {
     };
     for rule in STRICT_QUALITY_RULES {
         rules.insert((*rule).to_string(), quality_sev);
-    }
-    for rule in ADVISORY_RULES {
-        rules.insert((*rule).to_string(), Severity::Warn);
     }
     rules
 }

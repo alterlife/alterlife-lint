@@ -14,13 +14,29 @@ pub(super) fn is_non_value_ref(node: Node<'_>, parent: Node<'_>) -> bool {
         .is_some_and(|target| target.id() == node.id())
 }
 
-pub(super) fn collect_local_bindings(fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-    let Some(body) = fn_node.child_by_field_name("body") else {
-        return Vec::new();
-    };
+pub(super) fn collect_param_bindings(fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
     let mut out = Vec::new();
     collect_fn_params(fn_node, bytes, &mut out);
-    collect_var_decls(body, bytes, &mut out);
+    out
+}
+
+pub(super) fn collect_decl_bindings(node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+    if node.kind() != "variable_declarator" {
+        return Vec::new();
+    }
+    let Some(parent) = node.parent() else {
+        return Vec::new();
+    };
+    if !matches!(
+        parent.kind(),
+        "lexical_declaration" | "variable_declaration"
+    ) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(name_node) = node.child_by_field_name("name") {
+        push_if_named(name_node, bytes, &mut out);
+    }
     out
 }
 
@@ -76,37 +92,6 @@ fn extract_param_target(param: Node<'_>) -> Option<Node<'_>> {
         "assignment_pattern" => param.child_by_field_name("left"),
         "identifier" => Some(param),
         _ => None,
-    }
-}
-
-fn collect_var_decls(node: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    if matches!(
-        node.kind(),
-        "function_declaration"
-            | "generator_function_declaration"
-            | "function_expression"
-            | "arrow_function"
-            | "method_definition"
-    ) {
-        return;
-    }
-    if matches!(node.kind(), "lexical_declaration" | "variable_declaration") {
-        push_declarators(node, bytes, out);
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_var_decls(child, bytes, out);
-    }
-}
-
-fn push_declarators(decl_list: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let mut cursor = decl_list.walk();
-    for decl in decl_list.named_children(&mut cursor) {
-        if decl.kind() == "variable_declarator" {
-            if let Some(name_node) = decl.child_by_field_name("name") {
-                push_if_named(name_node, bytes, out);
-            }
-        }
     }
 }
 

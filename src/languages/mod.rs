@@ -136,6 +136,18 @@ pub trait Analyzer: Sync {
         false
     }
 
+    fn is_cli_stdio_print(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn is_suppressed_attr(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn is_swallowed_error(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
+        None
+    }
+
     fn check_safety(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<(&'static str, &'static str)> {
         None
     }
@@ -164,7 +176,27 @@ pub trait Analyzer: Sync {
         false
     }
 
-    fn collect_local_bindings(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+    fn is_scope_boundary(&self, kind: &str) -> bool {
+        self.syntax().is_block(kind) || self.syntax().is_function(kind)
+    }
+
+    fn allows_same_scope_shadowing(&self) -> bool {
+        true
+    }
+
+    fn decl_value_field(&self, _kind: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn collect_decl_bindings(&self, _node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
+    }
+
+    fn collect_param_bindings(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
+    }
+
+    fn excluded_local_names(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<String> {
         Vec::new()
     }
 

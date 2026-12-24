@@ -136,13 +136,13 @@ mod tests {
     }
 
     #[test]
-    fn warns_only_when_active_lines_exceed_limit() {
+    fn errors_in_strict_and_warns_in_standard_when_active_lines_exceed_limit() {
         let mut cfg = LintConfig::default();
         cfg.limits.max_file_lines = 3;
         let mut session = LintSession::new(&cfg, Path::new("demo.rs"));
         check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut session);
         assert_eq!(session.diagnostics.len(), 1);
         assert_eq!(session.diagnostics[0].rule, "max-file-lines");
-        assert_eq!(session.diagnostics[0].severity, Severity::Warn);
+        assert_eq!(session.diagnostics[0].severity, Severity::Error);
     }
 }

@@ -47,7 +47,29 @@ pub fn check_function_limits(
             ),
         );
     }
+    let cognitive = compute_cognitive_complexity(body_node, syntax, ast_ctx.bytes);
+    if cognitive > limits.max_cognitive_complexity {
+        session.emit(
+            pos,
+            "max-cognitive-complexity",
+            format!(
+                "Cognitive complexity is {cognitive} (max {})",
+                limits.max_cognitive_complexity
+            ),
+        );
+    }
     check_nesting_params_returns(node, ast_ctx, pos, session);
+    let max_chain = max_call_chain_depth(body_node, syntax);
+    if max_chain > limits.max_chain_depth {
+        session.emit(
+            pos,
+            "max-chain-depth",
+            format!(
+                "Call chain depth is {max_chain} (max {})",
+                limits.max_chain_depth
+            ),
+        );
+    }
 }
 
 fn check_nesting_params_returns(
@@ -191,6 +213,220 @@ fn count_returns(node: Node<'_>, syntax: &SyntaxKinds) -> usize {
     count
 }
 
+struct CognitiveWalk<'a> {
+    syntax: &'a SyntaxKinds,
+    bytes: &'a [u8],
+    total: usize,
+}
+
+fn compute_cognitive_complexity(body: Node<'_>, syntax: &SyntaxKinds, bytes: &[u8]) -> usize {
+    let mut walk = CognitiveWalk {
+        syntax,
+        bytes,
+        total: 0,
+    };
+    walk_cognitive(body, 0, None, &mut walk);
+    walk.total
+}
+
+fn walk_cognitive(
+    node: Node<'_>,
+    nesting: usize,
+    prev_op: Option<&str>,
+    walk: &mut CognitiveWalk<'_>,
+) {
+    if walk.syntax.is_function(node.kind()) {
+        return;
+    }
+    if let Some(op) = logical_op_token(node, walk.syntax, walk.bytes) {
+        if prev_op != Some(op) {
+            walk.total += 1;
+        }
+        walk_children_cognitive(node, nesting, Some(op), walk);
+        return;
+    }
+    if is_if_node(node.kind()) {
+        visit_if_cognitive(node, nesting, walk);
+        return;
+    }
+    if is_flat_else_clause(node.kind()) {
+        walk.total += 1;
+        walk_children_cognitive(node, nesting + 1, None, walk);
+        return;
+    }
+    let adds_nesting = is_cognitive_nesting_branch(node.kind());
+    if adds_nesting {
+        walk.total += 1 + nesting;
+    }
+    walk_children_cognitive(node, nesting + usize::from(adds_nesting), None, walk);
+}
+
+fn visit_if_cognitive(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>) {
+    let is_else_if = node
+        .parent()
+        .is_some_and(|parent| parent.kind() == "else_clause" || is_if_alternative(parent, node));
+    walk.total += if is_else_if { 1 } else { 1 + nesting };
+    if let Some(cond) = node.child_by_field_name("condition") {
+        walk_cognitive(cond, nesting, None, walk);
+    }
+    if let Some(cons) = node.child_by_field_name("consequence") {
+        walk_cognitive(cons, nesting + 1, None, walk);
+    }
+    if let Some(alt) = node.child_by_field_name("alternative") {
+        let alt_nesting = if is_else_if_child(alt) {
+            nesting
+        } else {
+            nesting + 1
+        };
+        walk_cognitive(alt, alt_nesting, None, walk);
+    }
+    if node.kind() == "if_statement" {
+        visit_python_elif_else(node, nesting, walk);
+    }
+}
+
+fn visit_python_elif_else(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() == "elif_clause" {
+            walk.total += 1;
+            walk_children_cognitive(child, nesting + 1, None, walk);
+        }
+    }
+}
+
+fn is_if_alternative(parent: Node<'_>, child: Node<'_>) -> bool {
+    is_if_node(parent.kind())
+        && parent
+            .child_by_field_name("alternative")
+            .is_some_and(|alt| alt.id() == child.id())
+}
+
+fn is_else_if_child(alt: Node<'_>) -> bool {
+    if is_if_node(alt.kind()) {
+        return true;
+    }
+    alt.kind() == "else_clause"
+        && alt
+            .named_child(0)
+            .is_some_and(|inner| is_if_node(inner.kind()))
+}
+
+fn walk_children_cognitive(
+    node: Node<'_>,
+    nesting: usize,
+    prev_op: Option<&str>,
+    walk: &mut CognitiveWalk<'_>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_cognitive(child, nesting, prev_op, walk);
+    }
+}
+
+fn is_if_node(kind: &str) -> bool {
+    matches!(kind, "if_expression" | "if_statement")
+}
+
+fn is_flat_else_clause(kind: &str) -> bool {
+    kind == "else_clause"
+}
+
+fn is_cognitive_nesting_branch(kind: &str) -> bool {
+    matches!(
+        kind,
+        "for_expression"
+            | "for_statement"
+            | "for_in_statement"
+            | "while_expression"
+            | "while_statement"
+            | "match_expression"
+            | "switch_statement"
+            | "catch_clause"
+            | "except_clause"
+            | "ternary_expression"
+            | "conditional_expression"
+    )
+}
+
+fn logical_op_token<'a>(node: Node<'_>, syntax: &SyntaxKinds, bytes: &'a [u8]) -> Option<&'a str> {
+    if syntax.logical_operators.contains(&node.kind()) {
+        return node
+            .child_by_field_name("operator")
+            .and_then(|op_node| op_node.utf8_text(bytes).ok());
+    }
+    if syntax.logical_operator_tokens.is_empty() || node.kind() != "binary_expression" {
+        return None;
+    }
+    let op = node
+        .child_by_field_name("operator")
+        .and_then(|op_node| op_node.utf8_text(bytes).ok())?;
+    syntax.logical_operator_tokens.contains(&op).then_some(op)
+}
+
+fn max_call_chain_depth(body: Node<'_>, syntax: &SyntaxKinds) -> usize {
+    let mut max_seen = 0usize;
+    walk_call_chains(body, syntax, &mut max_seen);
+    max_seen
+}
+
+fn walk_call_chains(node: Node<'_>, syntax: &SyntaxKinds, max_seen: &mut usize) {
+    if syntax.is_function(node.kind()) {
+        return;
+    }
+    if is_call_node(node.kind()) && !is_callee_receiver(node) {
+        *max_seen = (*max_seen).max(call_chain_len(node));
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_call_chains(child, syntax, max_seen);
+    }
+}
+
+fn call_chain_len(mut node: Node<'_>) -> usize {
+    let mut depth = 0usize;
+    while is_call_node(node.kind()) {
+        let Some(raw_callee) = node.child_by_field_name("function") else {
+            break;
+        };
+        let callee = if raw_callee.kind() == "generic_function" {
+            raw_callee
+                .child_by_field_name("function")
+                .unwrap_or(raw_callee)
+        } else {
+            raw_callee
+        };
+        if !matches!(
+            callee.kind(),
+            "field_expression" | "member_expression" | "attribute"
+        ) {
+            break;
+        }
+        depth += 1;
+        let Some(recv) = callee
+            .child_by_field_name("value")
+            .or_else(|| callee.child_by_field_name("object"))
+        else {
+            break;
+        };
+        node = recv;
+    }
+    depth
+}
+
+fn is_call_node(kind: &str) -> bool {
+    matches!(kind, "call_expression" | "call")
+}
+
+fn is_callee_receiver(node: Node<'_>) -> bool {
+    node.parent().is_some_and(|parent| {
+        matches!(
+            parent.kind(),
+            "field_expression" | "member_expression" | "attribute"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -234,7 +470,7 @@ mod tests {
 
     #[test]
     fn flags_nesting_params_and_complexity_but_stops_at_nested_closures() {
-        let deep = "fn f(a: i32, b: i32, c: i32, d: i32, e: i32) {\n  if a > 0 { if b > 0 { if c > 0 { if d > 0 {} } } }\n}\n";
+        let deep = "fn f(a: i32, b: i32, c: i32, d: i32, e: i32, g: i32) {\n  if a > 0 { if b > 0 { if c > 0 { if d > 0 {} } } }\n}\n";
         let rules = analyze_first_fn(&RUST, deep);
         assert!(rules.contains(&"max-params".to_string()));
         assert!(rules.contains(&"max-nesting".to_string()));
@@ -243,6 +479,27 @@ mod tests {
         assert!(!analyze_first_fn(&RUST, with_closure).contains(&"max-complexity".to_string()));
 
         let py_branches = "def pick(code: int, x: int) -> bool:\n  return (code == 1 or code == 2 or code == 3 or code == 4 or code == 5 or code == 6 or code == 7) and x > 0\n";
-        assert!(analyze_first_fn(&PYTHON, py_branches).contains(&"max-complexity".to_string()));
+        assert!(!analyze_first_fn(&PYTHON, py_branches).contains(&"max-complexity".to_string()));
+    }
+
+    #[test]
+    fn flags_cognitive_complexity_and_deep_method_chains() {
+        let tangled = "\
+fn tangled(a: bool, b: bool, c: bool, d: bool) {
+    if a || b {
+        for _ in 0..2 {
+            if b {
+                while c {
+                    if d { let _ = 1; }
+                }
+            }
+        }
+    }
+}
+";
+        assert!(analyze_first_fn(&RUST, tangled).contains(&"max-cognitive-complexity".to_string()));
+
+        let chained = "fn pipe(xs: Vec<i32>) { xs.iter().copied().filter(|x| *x > 0).map(|x| x + 1).rev().collect::<Vec<_>>(); }\n";
+        assert!(analyze_first_fn(&RUST, chained).contains(&"max-chain-depth".to_string()));
     }
 }

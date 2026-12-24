@@ -40,6 +40,31 @@ pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
             == Some("print")
 }
 
+pub(super) fn is_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
+    if node.kind() != "except_clause" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let body = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "block")?;
+    let mut body_cursor = body.walk();
+    let stmts: Vec<Node<'_>> = body
+        .named_children(&mut body_cursor)
+        .filter(|child| child.kind() != "comment")
+        .collect();
+    let only_noop = !stmts.is_empty()
+        && stmts.iter().all(|stmt| {
+            let inner = if stmt.kind() == "expression_statement" {
+                stmt.named_child(0).unwrap_or(*stmt)
+            } else {
+                *stmt
+            };
+            matches!(inner.kind(), "pass_statement" | "ellipsis")
+        });
+    only_noop.then_some("Empty except handler swallows error")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

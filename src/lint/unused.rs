@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use tree_sitter::Node;
 
 use crate::languages::is_comment_kind;
+use crate::lint::scope::ScopeTracker;
 use crate::lint::{AstContext, LintSession, SourcePos};
 
 /// Checks a block for statements appearing after an unconditional exit (`return`/`throw`/`raise`/`break`/`continue`).
@@ -34,35 +35,117 @@ pub fn check_unreachable_in_block(
     }
 }
 
-/// Checks a function for unused local variables and unused non-`_` parameters.
+/// Checks a function for unused local variables and unused non-`_` parameters using lexical scopes.
 pub fn check_unused_locals(
     fn_node: Node<'_>,
     ast_ctx: &AstContext<'_>,
     session: &mut LintSession<'_>,
 ) {
-    let bindings = ast_ctx
-        .analyzer
-        .collect_local_bindings(fn_node, ast_ctx.bytes);
-    if bindings.is_empty() {
-        return;
-    }
     let Some(body) = fn_node.child_by_field_name("body") else {
         return;
     };
-    let mut refs = HashSet::new();
-    collect_value_refs(body, ast_ctx, &[], &mut refs);
+    let params = ast_ctx
+        .analyzer
+        .collect_param_bindings(fn_node, ast_ctx.bytes);
+    let excluded = ast_ctx
+        .analyzer
+        .excluded_local_names(fn_node, ast_ctx.bytes);
+    let mut tracker = ScopeTracker::new(ast_ctx.analyzer.allows_same_scope_shadowing(), excluded);
+    tracker.push_frame(true);
+    for site in params {
+        tracker.declare(site);
+    }
+    walk_scoped_node(body, ast_ctx, &mut tracker, session, true);
+    tracker.pop_frame(ast_ctx.line_offset, session);
+}
 
-    for binding in bindings {
-        if !refs.contains(&binding.name) {
-            session.emit(
-                SourcePos {
-                    line: binding.line + ast_ctx.line_offset,
-                    column: binding.column,
-                },
-                "unused-local",
-                format!("Local binding '{}' is never read", binding.name),
-            );
+fn walk_scoped_node(
+    node: Node<'_>,
+    ast_ctx: &AstContext<'_>,
+    tracker: &mut ScopeTracker,
+    session: &mut LintSession<'_>,
+    is_root_body: bool,
+) {
+    let analyzer = ast_ctx.analyzer;
+    if !is_root_body && analyzer.syntax().is_function(node.kind()) {
+        visit_nested_fn_scope(node, ast_ctx, tracker, session);
+        return;
+    }
+    if let Some(val_field) = analyzer.decl_value_field(node.kind()) {
+        if let Some(rhs) = node.child_by_field_name(val_field) {
+            walk_scoped_node(rhs, ast_ctx, tracker, session, false);
         }
+        for site in analyzer.collect_decl_bindings(node, ast_ctx.bytes) {
+            tracker.declare(site);
+        }
+        return;
+    }
+    if !is_root_body && analyzer.is_scope_boundary(node.kind()) {
+        tracker.push_frame(true);
+        walk_scoped_children(node, ast_ctx, tracker, session);
+        tracker.pop_frame(ast_ctx.line_offset, session);
+        return;
+    }
+    record_scoped_ref(node, ast_ctx, tracker);
+    walk_scoped_children(node, ast_ctx, tracker, session);
+}
+
+fn visit_nested_fn_scope(
+    fn_node: Node<'_>,
+    ast_ctx: &AstContext<'_>,
+    tracker: &mut ScopeTracker,
+    session: &mut LintSession<'_>,
+) {
+    let Some(body) = fn_node.child_by_field_name("body") else {
+        return;
+    };
+    tracker.push_frame(false);
+    for site in ast_ctx
+        .analyzer
+        .collect_param_bindings(fn_node, ast_ctx.bytes)
+    {
+        tracker.declare(site);
+    }
+    walk_scoped_node(body, ast_ctx, tracker, session, true);
+    tracker.pop_frame(ast_ctx.line_offset, session);
+}
+
+fn walk_scoped_children(
+    node: Node<'_>,
+    ast_ctx: &AstContext<'_>,
+    tracker: &mut ScopeTracker,
+    session: &mut LintSession<'_>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_scoped_node(child, ast_ctx, tracker, session, false);
+    }
+}
+
+fn record_scoped_ref(node: Node<'_>, ast_ctx: &AstContext<'_>, tracker: &mut ScopeTracker) {
+    if is_macro_format_string(node, ast_ctx) {
+        if let Ok(raw) = node.utf8_text(ast_ctx.bytes) {
+            let mut braced = HashSet::new();
+            extract_braced_idents(raw, &mut braced);
+            for ident in braced {
+                tracker.mark_used(&ident);
+            }
+        }
+        return;
+    }
+    if !is_ref_node_kind(node.kind()) {
+        return;
+    }
+    let Some(parent) = node.parent() else {
+        return;
+    };
+    if ast_ctx.analyzer.is_binding_identifier(node, parent)
+        || ast_ctx.analyzer.is_non_value_ref(node, parent)
+    {
+        return;
+    }
+    if let Ok(name) = node.utf8_text(ast_ctx.bytes) {
+        tracker.mark_used(name);
     }
 }
 
@@ -373,5 +456,57 @@ export function runHoist() {
 }
 ";
         assert!(collect_unused_rules(&TYPESCRIPT, "hoist.ts", js_hoisted).is_empty());
+    }
+
+    #[test]
+    fn detects_shadowed_dead_bindings_and_unused_rust_imports() {
+        let rs_shadow = "\
+use std::collections::HashSet;
+pub fn demo() -> i32 {
+    let outer = 1;
+    let outer = 2;
+    let scoped = 1;
+    {
+        let scoped = 2;
+        let _ = scoped;
+    }
+    outer
+}
+";
+        let tree = parse_source(&RUST, rs_shadow).unwrap();
+        let cfg = LintConfig::default();
+        let mut session = LintSession::new(&cfg, Path::new("shadow.rs"));
+        let ast_ctx = AstContext {
+            analyzer: &RUST,
+            bytes: rs_shadow.as_bytes(),
+            line_offset: 0,
+            in_tests: false,
+        };
+        scan_ast_unused(tree.root_node(), &ast_ctx, &mut session);
+        check_file_unused(tree.root_node(), &ast_ctx, &mut session);
+        assert!(session
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unused-import" && d.message.contains("HashSet")));
+        let unused_locals: Vec<&str> = session
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "unused-local")
+            .map(|d| d.message.as_str())
+            .collect();
+        assert!(unused_locals.iter().any(|msg| msg.contains("outer")));
+        assert!(unused_locals.iter().any(|msg| msg.contains("scoped")));
+        assert_eq!(unused_locals.len(), 2);
+
+        let py_nested_shadow = "\
+def outer():
+    val_x = 1
+    def inner():
+        val_x = 2
+        return val_x
+    return inner()
+";
+        let py_rules = collect_unused_rules(&PYTHON, "nested.py", py_nested_shadow);
+        assert!(py_rules.contains(&"unused-local".to_string()));
     }
 }

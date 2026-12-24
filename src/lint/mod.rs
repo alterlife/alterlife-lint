@@ -1,6 +1,7 @@
 pub mod complexity;
 pub mod hygiene;
 pub mod naming;
+mod scope;
 pub mod text;
 pub mod unused;
 
@@ -213,6 +214,16 @@ fn inspect_non_comment_node(
     if !ast_ctx.in_tests {
         if let Some((rule, msg)) = ast_ctx.analyzer.check_safety(node, ast_ctx.bytes) {
             session.emit(pos, rule, msg);
+        }
+        if ast_ctx.analyzer.is_suppressed_attr(node, ast_ctx.bytes) {
+            session.emit(
+                pos,
+                "no-suppression",
+                "Lint suppression attribute is disallowed outside tests",
+            );
+        }
+        if let Some(msg) = ast_ctx.analyzer.is_swallowed_error(node, ast_ctx.bytes) {
+            session.emit(pos, "no-swallowed-error", msg);
         }
     }
     hygiene::check_terse_patterns(node, ast_ctx, pos, session);

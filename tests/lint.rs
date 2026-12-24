@@ -31,7 +31,7 @@ fn enforces_strict_rules_and_emits_text_diagnostics_on_stderr() {
     .unwrap();
     fs::write(
         work_dir.join("bad.ts"),
-        "export function handleData(aa: number, bb: number, cc: number, dd: number, ee: number) {\n  if (aa == true) { return 1; } else { console.log(bb); return 2; }\n}\n",
+        "export function handleData(aa: number, bb: number, cc: number, dd: number, ee: number, ff: number) {\n  if (aa == true) { return 1; } else { console.log(bb); return 2; }\n}\n",
     )
     .unwrap();
 
@@ -74,7 +74,7 @@ fn downgrades_quality_rules_to_warn_under_standard_profile() {
     let warn_file = work_dir.join("params.ts");
     fs::write(
         &warn_file,
-        "export function sumFive(aa: number, bb: number, cc: number, dd: number, ee: number): void {}\n",
+        "export function sumSix(aa: number, bb: number, cc: number, dd: number, ee: number, ff: number): void {}\n",
     )
     .unwrap();
 
@@ -160,6 +160,74 @@ export function activeFn(unusedParam: number): number {
         "unreachable-code",
     ] {
         assert!(diags.iter().any(|d| d["rule"] == rule), "missing {rule}");
+    }
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn catches_suppressions_swallowed_errors_narration_and_inferred_bool_names() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-reviewability");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("bad.rs"),
+        "\
+#[allow(dead_code)]
+use std::collections::HashMap;
+// First compute flag
+pub fn fetch_ready() -> i32 {
+    let outer = 1;
+    let outer = 2;
+    let parsed = \"1\".parse::<i32>().expect(\"bad\");
+    \"1\".parse::<i32>().ok();
+    println!(\"{parsed}\");
+    outer
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("bad.ts"),
+        "\
+// @ts-ignore
+// changed to batch API
+export function readFlag(items: string[]) {
+  try { console.warn(items.length); } catch {}
+  return items.length > 0;
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("bad.py"),
+        "\
+# noqa: F401
+def compute_flag(count):
+    try:
+        return count > 0
+    except ValueError:
+        pass
+",
+    )
+    .unwrap();
+
+    let (ok, diags) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    for rule in [
+        "no-suppression",
+        "no-swallowed-error",
+        "no-narration-comment",
+        "no-debug-print",
+        "unused-import",
+        "unused-local",
+        "boolean-predicate-name",
+    ] {
+        assert!(
+            diags.iter().any(|diag| diag["rule"] == rule),
+            "missing {rule}: {diags:?}"
+        );
     }
 
     let _ = fs::remove_dir_all(&work_dir);

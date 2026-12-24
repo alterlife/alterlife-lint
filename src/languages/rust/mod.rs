@@ -6,7 +6,7 @@ use tree_sitter::{Language, Node};
 
 use crate::index::IndexSink;
 
-use super::{Analyzer, BindingSite, SyntaxKinds};
+use super::{Analyzer, BindingSite, ImportBinding, SyntaxKinds};
 
 /// Rust language analyzer: exposes the external `Analyzer` contract and syntax taxonomy.
 pub struct Rust;
@@ -75,6 +75,18 @@ impl Analyzer for Rust {
         checks::is_debug_print(node, bytes)
     }
 
+    fn is_cli_stdio_print(&self, node: Node<'_>, bytes: &[u8]) -> bool {
+        checks::is_cli_stdio_print(node, bytes)
+    }
+
+    fn is_suppressed_attr(&self, node: Node<'_>, bytes: &[u8]) -> bool {
+        checks::is_suppressed_attr(node, bytes)
+    }
+
+    fn is_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
+        checks::is_swallowed_error(node, bytes)
+    }
+
     fn check_safety(&self, node: Node<'_>, bytes: &[u8]) -> Option<(&'static str, &'static str)> {
         checks::check_safety(node, bytes)
     }
@@ -99,8 +111,20 @@ impl Analyzer for Rust {
         true
     }
 
-    fn collect_local_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused::collect_local_bindings(fn_node, bytes)
+    fn decl_value_field(&self, kind: &str) -> Option<&'static str> {
+        (kind == "let_declaration").then_some("value")
+    }
+
+    fn collect_decl_bindings(&self, node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_decl_bindings(node, bytes)
+    }
+
+    fn collect_param_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_fn_param_bindings(fn_node, bytes)
+    }
+
+    fn collect_import_bindings(&self, root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {
+        unused::collect_import_bindings(root, bytes)
     }
 
     fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {

@@ -3,7 +3,7 @@ use tree_sitter::Node;
 use crate::languages::Analyzer;
 use crate::lint::{AstContext, LintSession, SourcePos};
 
-/// Checks comment task markers, banner dividers, commented code, and density ratio.
+/// Checks comment task markers, banner dividers, commented code, suppressions, narration, and density ratio.
 pub fn check_comment(
     node: Node<'_>,
     ast_ctx: &AstContext<'_>,
@@ -13,6 +13,24 @@ pub fn check_comment(
     let Ok(text) = node.utf8_text(ast_ctx.bytes) else {
         return;
     };
+    check_comment_markers(text, pos, session);
+    if !ast_ctx.in_tests && is_suppression_comment(text) {
+        session.emit(
+            pos,
+            "no-suppression",
+            "Lint or type suppression comment is disallowed outside tests",
+        );
+    }
+    if is_narration_comment(text) {
+        session.emit(
+            pos,
+            "no-narration-comment",
+            "Comment narrates process steps or diff history",
+        );
+    }
+}
+
+fn check_comment_markers(text: &str, pos: SourcePos, session: &mut LintSession<'_>) {
     let upper = text.to_ascii_uppercase();
     if contains_marker_word(&upper, "TODO") || contains_marker_word(&upper, "FIXME") {
         session.emit(pos, "no-todo", "TODO/FIXME comment left in source");
@@ -68,7 +86,10 @@ pub fn check_terse_patterns(
     pos: SourcePos,
     session: &mut LintSession<'_>,
 ) {
-    if !ast_ctx.in_tests && ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes) {
+    let allow_cli_stdio = session.path.file_name().and_then(|s| s.to_str()) == Some("main.rs");
+    let is_print = ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes)
+        || (!allow_cli_stdio && ast_ctx.analyzer.is_cli_stdio_print(node, ast_ctx.bytes));
+    if !ast_ctx.in_tests && is_print {
         session.emit(pos, "no-debug-print", "Debug print found outside tests");
     }
     if is_else_after_return(node, ast_ctx.analyzer) {
@@ -114,6 +135,64 @@ fn looks_like_commented_code(raw: &str) -> bool {
     }
     let has_block_tail = matches!(inner.chars().last(), Some(';') | Some('{'));
     inner == "}" || (has_block_tail && inner.contains('('))
+}
+
+fn is_suppression_comment(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    [
+        "@ts-ignore",
+        "@ts-expect-error",
+        "@ts-nocheck",
+        "eslint-disable",
+        "noqa",
+        "type: ignore",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn is_doc_comment(raw: &str) -> bool {
+    raw.starts_with("///")
+        || raw.starts_with("//!")
+        || raw.starts_with("/**")
+        || raw.starts_with("/*!")
+}
+
+fn is_narration_comment(raw: &str) -> bool {
+    if is_doc_comment(raw) {
+        return false;
+    }
+    let inner = raw.trim_start_matches(['/', '#', '*', ' ']).trim();
+    let lower = inner.to_ascii_lowercase();
+    let process_prefix = ["first ", "then ", "next ", "now ", "step "]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix));
+    if process_prefix {
+        return true;
+    }
+    [
+        "changed to ",
+        "changed from ",
+        "updated to ",
+        "updated from ",
+        "moved from ",
+        "moved to ",
+        "renamed from ",
+        "renamed to ",
+        "switched to ",
+        "switched from ",
+        "migrated from ",
+        "migrated to ",
+        "added for ",
+        "removed for ",
+        "fix for ",
+        "fixes #",
+        "previously ",
+        "used to ",
+        "per review",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
 }
 
 fn is_else_after_return(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
@@ -191,6 +270,12 @@ mod tests {
         check_comment_ratio(&source, 4, 0, &mut session);
         assert_eq!(session.diagnostics.len(), 1);
         assert_eq!(session.diagnostics[0].rule, "max-comment-ratio");
+
+        assert!(is_suppression_comment("// @ts-ignore"));
+        assert!(is_suppression_comment("# noqa: F401"));
+        assert!(is_narration_comment("// First fetch user"));
+        assert!(is_narration_comment("// changed to batch API"));
+        assert!(!is_narration_comment("/// First line of doc"));
     }
 
     #[test]

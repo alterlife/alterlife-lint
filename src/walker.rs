@@ -46,13 +46,13 @@ fn collect_from_root(
         }
         return Ok(());
     }
-    let walker = WalkBuilder::new(path)
+    let mut builder = WalkBuilder::new(path);
+    builder
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
-        .git_exclude(true)
-        .filter_entry(|entry| !is_ignored_dir(entry))
-        .build();
+        .git_exclude(true);
+    let walker = builder.filter_entry(|entry| !is_ignored_dir(entry)).build();
 
     for entry_outcome in walker {
         let entry = entry_outcome.map_err(io::Error::other)?;

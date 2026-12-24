@@ -41,10 +41,23 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
 
 pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
     node.kind() == "call_expression"
-        && node
-            .child_by_field_name("function")
-            .and_then(|fn_node| fn_node.utf8_text(bytes).ok())
-            == Some("console.log")
+        && matches!(
+            node.child_by_field_name("function")
+                .and_then(|fn_node| fn_node.utf8_text(bytes).ok()),
+            Some("console.log" | "console.warn" | "console.debug" | "console.info")
+        )
+}
+
+pub(super) fn is_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
+    if node.kind() != "catch_clause" {
+        return None;
+    }
+    let body = node.child_by_field_name("body")?;
+    let mut cursor = body.walk();
+    let has_stmt = body
+        .named_children(&mut cursor)
+        .any(|child| child.kind() != "comment");
+    (!has_stmt).then_some("Empty catch block swallows error")
 }
 
 #[cfg(test)]
