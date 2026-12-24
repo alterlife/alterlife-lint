@@ -144,5 +144,11 @@ mod tests {
         assert_eq!(session.diagnostics.len(), 1);
         assert_eq!(session.diagnostics[0].rule, "max-file-lines");
         assert_eq!(session.diagnostics[0].severity, Severity::Error);
+
+        cfg.rules
+            .insert("max-file-lines".to_string(), Severity::Warn);
+        let mut std_session = LintSession::new(&cfg, Path::new("demo.rs"));
+        check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut std_session);
+        assert_eq!(std_session.diagnostics[0].severity, Severity::Warn);
     }
 }

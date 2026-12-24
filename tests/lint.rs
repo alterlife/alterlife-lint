@@ -175,8 +175,7 @@ fn catches_suppressions_swallowed_errors_narration_and_inferred_bool_names() {
         work_dir.join("bad.rs"),
         "\
 #[allow(dead_code)]
-use std::collections::HashMap;
-// First compute flag
+// Step 1: compute flag
 pub fn fetch_ready() -> i32 {
     let outer = 1;
     let outer = 2;
@@ -205,8 +204,10 @@ export function readFlag(items: string[]) {
         "\
 # noqa: F401
 def compute_flag(count):
+    return count > 0
+def swallow(fn):
     try:
-        return count > 0
+        return fn()
     except ValueError:
         pass
 ",
@@ -215,20 +216,30 @@ def compute_flag(count):
 
     let (ok, diags) = lint_json(&[], &work_dir);
     assert!(!ok);
-    for rule in [
-        "no-suppression",
-        "no-swallowed-error",
-        "no-narration-comment",
-        "no-debug-print",
-        "unused-import",
-        "unused-local",
-        "boolean-predicate-name",
-    ] {
-        assert!(
-            diags.iter().any(|diag| diag["rule"] == rule),
-            "missing {rule}: {diags:?}"
-        );
-    }
+    let has = |file_suffix: &str, rule: &str, line: u64| {
+        diags.iter().any(|diag| {
+            diag["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with(file_suffix))
+                && diag["rule"] == rule
+                && diag["line"] == line
+        })
+    };
+    assert!(has("bad.rs", "no-suppression", 1), "{diags:?}");
+    assert!(has("bad.rs", "no-narration-comment", 2), "{diags:?}");
+    assert!(has("bad.rs", "unused-local", 4), "{diags:?}");
+    assert!(has("bad.rs", "no-unwrap", 6), "{diags:?}");
+    assert!(has("bad.rs", "no-swallowed-error", 7), "{diags:?}");
+    assert!(has("bad.rs", "no-debug-print", 8), "{diags:?}");
+    assert!(has("bad.ts", "no-suppression", 1), "{diags:?}");
+    assert!(has("bad.ts", "no-narration-comment", 2), "{diags:?}");
+    assert!(has("bad.ts", "boolean-predicate-name", 3), "{diags:?}");
+    assert!(has("bad.ts", "no-debug-print", 4), "{diags:?}");
+    assert!(has("bad.ts", "no-swallowed-error", 4), "{diags:?}");
+    assert!(has("bad.py", "no-suppression", 1), "{diags:?}");
+    assert!(has("bad.py", "boolean-predicate-name", 2), "{diags:?}");
+    assert!(has("bad.py", "no-swallowed-error", 7), "{diags:?}");
+    assert!(!has("bad.py", "boolean-predicate-name", 4), "{diags:?}");
 
     let _ = fs::remove_dir_all(&work_dir);
 }

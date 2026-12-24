@@ -17,9 +17,9 @@ Test paths (`tests/`, `tests.rs`, `*_test.rs`, `*_test.py`, `*.test.*`, `*.spec.
 | `ascii` | `error` | `error` | Non-ASCII byte found (`.md` allows Unicode arrows, box-drawing, block elements, geometric shapes, dingbats, Braille, emoji, and variation selectors) |
 | `skill-frontmatter` | `error` | `error` | `SKILL.md` is missing `---` YAML frontmatter or `name:` / `description:` keys |
 | `no-unsafe` | `error` | `error` | Rust `unsafe { ... }` block or `unsafe fn` outside tests |
-| `no-unwrap` | `error` | `error` | `.unwrap()` call expression in Rust outside tests |
-| `no-suppression` | `error` | `error` | Lint or type suppressions (`#[allow(...)]`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `eslint-disable`, `# noqa`, `# type: ignore`) outside tests |
-| `no-swallowed-error` | `error` | `warn` | Rust `.expect(...)`, discarded `.ok();` statements, empty JS/TS `catch {}`, or Python `except ...: pass` outside tests |
+| `no-unwrap` | `error` | `error` | `.unwrap()` or `.expect(...)` call expression in Rust outside tests |
+| `no-suppression` | `error` | `error` | Lint or type suppression attributes/directives (`#[allow(...)]`, `#[cfg_attr(..., allow(...))]`, leading `@ts-ignore` / `@ts-expect-error` / `@ts-nocheck` / `eslint-disable` / `noqa` / `type: ignore`) outside tests and doc comments |
+| `no-swallowed-error` | `error` | `warn` | Discarded Rust `.ok();` statements, empty JS/TS `catch {}`, or Python `except ...: pass` / `...` outside tests |
 | `no-todo` | `error` | `error` | `TODO` or `FIXME` whole word inside comments |
 | `section-divider-comment` | `error` | `error` | Comment banners starting with `---` or `===` (length >= 6) |
 
@@ -42,11 +42,11 @@ Test paths (`tests/`, `tests.rs`, `*_test.rs`, `*_test.py`, `*.test.*`, `*.spec.
 | `no-else-after-return` | `error` | `warn` | -- | `else` branch following an early exit (`return`/`throw`/`raise`/`break`/`continue`); exempts Rust value-producing or tail `if` expressions |
 | `no-redundant-boolean` | `error` | `warn` | -- | Comparisons directly against boolean literals (`== true`, `=== false`, `!= True`, etc.) |
 | `no-commented-code` | `error` | `warn` | -- | Comments whose trimmed content starts with code keywords (`fn `, `def `, `const `, `if (`, etc.) or ends with `{` / `;` containing `(` |
-| `no-narration-comment` | `error` | `warn` | -- | Non-doc comments with process prefixes (`first `, `then `, `next `, `now `, `step `) or diff-history phrases (`changed to `, `moved from `, `fix for `, `previously `, etc.) |
-| `no-debug-print` | `error` | `warn` | -- | Rust `dbg!(...)`, `println!(...)`/`eprintln!(...)` outside `main.rs`, JS/TS `console.{log,warn,debug,info}`, or Python `print(...)` outside tests |
+| `no-narration-comment` | `error` | `warn` | -- | Non-doc comments with numbered step prefixes (`step 1:`) or unambiguous diff-history phrases (`changed to `, `changed from `, `renamed from `, `renamed to `, `switched from `, `switched to `, `migrated from `, `migrated to `, `fix for `, `fixes #`, `per review`) |
+| `no-debug-print` | `error` | `warn` | -- | Rust `dbg!(...)`, `println!(...)`/`eprintln!(...)` outside CLI entrypoints (`main.rs`, `src/main.rs`, `src/bin/*.rs`, `build.rs`, `examples/*.rs`), JS/TS `console.{log,warn,debug,info}`, or Python `print(...)` outside `main()` and tests |
 | `unreachable-code` | `error` | `warn` | -- | Executable statements following an unconditional exit (`return`/`throw`/`raise`/`break`/`continue`) in the same block |
-| `unused-local` | `error` | `warn` | -- | Unreferenced function-local variables and non-`_` parameters tracked via lexical scope frames (inner shadowing does not keep outer bindings alive) |
-| `unused-import` | `error` | `warn` | -- | Unreferenced explicit Rust private `use` (lexical check; globs and `pub use` skipped), TS/JS, and Python imports outside `__init__.py` and embedded template scripts |
+| `unused-local` | `error` | `warn` | -- | Unreferenced function-local variables and non-`_` parameters tracked via lexical scope frames (handles Rust `let ... else`, JS/TS `var` and `for` headers, and deferred forward captures in JS/TS/Python closures) |
+| `unused-import` | `error` | `warn` | -- | Unreferenced explicit TS/JS and Python imports outside `__init__.py` and embedded template scripts (Rust import usage is checked by `rustc`'s type-aware `unused_imports`) |
 | `unused-private-fn` | `error` | `warn` | -- | Unreferenced file-private functions outside tests and embedded markup |
 
 ---
@@ -56,9 +56,9 @@ Test paths (`tests/`, `tests.rs`, `*_test.rs`, `*_test.py`, `*.test.*`, `*.spec.
 | Rule | Strict | Standard | Details |
 |---|---|---|---|
 | `vague-function-name` | `error` | `warn` | Flags generic filler function names (`handle*`, `process*`, `manage*`, `do_*` / `doX*`, `helper*`, `util*`, `misc*`) unless allowlisted |
-| `boolean-predicate-name` | `error` | `warn` | Functions with explicit `-> bool` / `: boolean` return annotations, or unannotated JS/TS/Python functions whose returns are all unambiguous boolean expressions, must start with a word-bounded predicate (`is`, `has`, `can`, `should`, `needs`, `allows`, `contains`, `matches`, `supports`, `exists`, `equals`, `starts`, `ends`, `validate`, `check`, `verify`, `test`, `in`, `looks`) |
+| `boolean-predicate-name` | `error` | `warn` | Functions with explicit `-> bool` / `: boolean` return annotations, or unannotated non-generator JS/TS/Python functions whose paths all return unambiguous boolean expressions (no bare `return`, no fallthrough), must start with a word-bounded predicate (`is`, `has`, `can`, `should`, `needs`, `allows`, `contains`, `matches`, `supports`, `exists`, `equals`, `starts`, `ends`, `validate`, `check`, `verify`, `test`, `in`, `looks`) |
 | `ticket-test-name` | `error` | `warn` | Test functions must describe behavior rather than ticket/issue/PR IDs (`test_issue_123`, `bug_42`, `pr_7`, `ticket_99`) |
-| `transition-identifier` | `error` | `error` | Binding identifiers prefixed with patch/migration markers (`old_`, `v2_`, `temp_`, `tmp_`, `legacy_`, `compat_`, `patch_`) |
+| `transition-identifier` | `error` | `error` | Binding identifiers prefixed with patch/migration markers (`old_`, `v2_`, `temp_`, `tmp_`, `legacy_`, `compat_`, `patch_`), exempting pytest's `tmp_path` fixture inside tests |
 | `gof-pattern-name` | `error` | `error` | Binding or type identifiers ending in `Factory`, `Strategy`, `Adapter`, `Manager`, or `Helper` |
 | `vague-identifier` | `error` | `warn` | Binding identifiers matching vague placeholders (`data`, `result`, `item`, `val`, `tmp`, `obj`, `info`, `stuff`, `misc`, `ret`, `res`, `arr`, `str`, `num`, `cb`, `el`, `mgr`) outside tests |
 | `single-letter-id` | `error` | `warn` | 1-letter binding identifiers outside `for` loops unless in `a, b, x, y, z, m, p, u, _` |

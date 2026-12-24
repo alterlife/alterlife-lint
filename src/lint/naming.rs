@@ -120,44 +120,98 @@ fn emit_function_name_warnings(
 }
 
 fn has_inferred_boolean_return(fn_node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
-    if fn_node.kind() == "function_item" || fn_node.child_by_field_name("return_type").is_some() {
+    if matches!(
+        fn_node.kind(),
+        "function_item" | "generator_function_declaration"
+    ) || fn_node.child_by_field_name("return_type").is_some()
+    {
         return false;
     }
     let Some(body) = fn_node.child_by_field_name("body") else {
         return false;
     };
-    let mut exprs = Vec::new();
-    collect_return_exprs(body, ast_ctx.analyzer.syntax(), &mut exprs);
-    if exprs.is_empty()
-        && fn_node.kind() == "arrow_function"
-        && !ast_ctx.analyzer.syntax().is_block(body.kind())
-    {
-        exprs.push(body);
+    let syntax = ast_ctx.analyzer.syntax();
+    if fn_node.kind() == "arrow_function" && !syntax.is_block(body.kind()) {
+        return is_boolean_expr(body, ast_ctx.bytes);
     }
-    !exprs.is_empty()
-        && exprs
-            .iter()
-            .all(|expr| is_boolean_expr(*expr, ast_ctx.bytes))
+    let mut exprs = Vec::new();
+    let mut saw_bare_return = false;
+    collect_return_exprs(body, syntax, &mut exprs, &mut saw_bare_return);
+    if saw_bare_return || exprs.is_empty() || !has_guaranteed_return_in_body(body, syntax) {
+        return false;
+    }
+    exprs
+        .iter()
+        .all(|expr| is_boolean_expr(*expr, ast_ctx.bytes))
 }
 
 fn collect_return_exprs<'a>(
     node: Node<'a>,
     syntax: &crate::languages::SyntaxKinds,
     out: &mut Vec<Node<'a>>,
+    saw_bare_return: &mut bool,
 ) {
     if syntax.is_function(node.kind()) {
         return;
     }
     if node.kind().starts_with("return_") {
-        if let Some(expr) = node.named_child(0) {
-            out.push(expr);
+        match node.named_child(0) {
+            Some(expr) => out.push(expr),
+            None => *saw_bare_return = true,
         }
         return;
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_return_exprs(child, syntax, out);
+        collect_return_exprs(child, syntax, out, saw_bare_return);
     }
+}
+
+fn has_guaranteed_return_in_body(body: Node<'_>, syntax: &crate::languages::SyntaxKinds) -> bool {
+    let mut cursor = body.walk();
+    let Some(last) = body
+        .named_children(&mut cursor)
+        .filter(|child| !crate::languages::is_comment_kind(child.kind()))
+        .last()
+    else {
+        return false;
+    };
+    has_guaranteed_return_in_stmt(last, syntax)
+}
+
+fn has_guaranteed_return_in_stmt(stmt: Node<'_>, syntax: &crate::languages::SyntaxKinds) -> bool {
+    if stmt.kind().starts_with("return_") {
+        return stmt.named_child(0).is_some();
+    }
+    if !matches!(stmt.kind(), "if_statement" | "if_expression") {
+        return false;
+    }
+    let Some(cons) = stmt.child_by_field_name("consequence") else {
+        return false;
+    };
+    let Some(alt) = stmt.child_by_field_name("alternative") else {
+        return false;
+    };
+    let cons_ok = if syntax.is_block(cons.kind()) {
+        has_guaranteed_return_in_body(cons, syntax)
+    } else {
+        has_guaranteed_return_in_stmt(cons, syntax)
+    };
+    let alt_ok = match alt.kind() {
+        "else_clause" | "elif_clause" => alt
+            .child_by_field_name("consequence")
+            .or_else(|| alt.child_by_field_name("body"))
+            .or_else(|| alt.named_child(0))
+            .is_some_and(|inner| {
+                if syntax.is_block(inner.kind()) {
+                    has_guaranteed_return_in_body(inner, syntax)
+                } else {
+                    has_guaranteed_return_in_stmt(inner, syntax)
+                }
+            }),
+        _ => has_guaranteed_return_in_stmt(alt, syntax),
+    };
+    cons_ok && alt_ok
 }
 
 fn is_boolean_expr(expr: Node<'_>, bytes: &[u8]) -> bool {
@@ -207,22 +261,10 @@ fn is_bool_call(expr: Node<'_>, bytes: &[u8]) -> bool {
         .or_else(|| callee.child_by_field_name("property"))
         .or_else(|| callee.child_by_field_name("attribute"))
         .unwrap_or(callee);
-    name.utf8_text(bytes).ok().is_some_and(|txt| {
+    name.utf8_text(bytes).ok().is_some_and(|method_name| {
         matches!(
-            txt,
-            "is_some"
-                | "is_none"
-                | "is_ok"
-                | "is_err"
-                | "is_empty"
-                | "contains"
-                | "starts_with"
-                | "ends_with"
-                | "includes"
-                | "startsWith"
-                | "endsWith"
-                | "isinstance"
-                | "issubclass"
+            method_name,
+            "includes" | "startsWith" | "endsWith" | "isinstance" | "issubclass"
         )
     })
 }
@@ -275,7 +317,7 @@ pub fn check_binding_identifier(
         return;
     }
 
-    if is_transition_name(name) {
+    if !(ast_ctx.in_tests && name == "tmp_path") && is_transition_name(name) {
         session.emit(
             pos,
             "transition-identifier",
@@ -428,5 +470,62 @@ mod tests {
         assert!(is_ticket_test_name("regression_pr_7"));
         assert!(!is_ticket_test_name("debug_42"));
         assert!(!is_ticket_test_name("issue_token"));
+    }
+
+    #[test]
+    fn infers_boolean_returns_only_when_all_paths_return_booleans() {
+        use crate::languages::parse_source;
+        use crate::languages::python::PYTHON;
+        use crate::languages::script::JAVASCRIPT;
+
+        let py_cases = [
+            (
+                "def full(x):\n  if x:\n    return False\n  else:\n    return x > 0\n",
+                true,
+            ),
+            ("def partial(x):\n  if x:\n    return True\n", false),
+            ("def bare(x):\n  if x:\n    return\n  return True\n", false),
+        ];
+        for (src, expected) in py_cases {
+            let tree = parse_source(&PYTHON, src).unwrap();
+            let fn_node = tree.root_node().named_child(0).unwrap();
+            let ctx = AstContext {
+                analyzer: &PYTHON,
+                bytes: src.as_bytes(),
+                line_offset: 0,
+                in_tests: false,
+            };
+            assert_eq!(
+                has_inferred_boolean_return(fn_node, &ctx),
+                expected,
+                "{src}"
+            );
+        }
+
+        let js_gen = "function* gen() { yield true; return true; }\n";
+        let g_tree = parse_source(&JAVASCRIPT, js_gen).unwrap();
+        let g_ctx = AstContext {
+            analyzer: &JAVASCRIPT,
+            bytes: js_gen.as_bytes(),
+            line_offset: 0,
+            in_tests: false,
+        };
+        assert!(!has_inferred_boolean_return(
+            g_tree.root_node().named_child(0).unwrap(),
+            &g_ctx
+        ));
+
+        let js_arrow = "const flag = x => x > 0;\n";
+        let a_tree = parse_source(&JAVASCRIPT, js_arrow).unwrap();
+        let stmt = a_tree.root_node().named_child(0).unwrap();
+        let decl = stmt.named_child(0).unwrap();
+        let arrow = decl.child_by_field_name("value").unwrap();
+        let a_ctx = AstContext {
+            analyzer: &JAVASCRIPT,
+            bytes: js_arrow.as_bytes(),
+            line_offset: 0,
+            in_tests: false,
+        };
+        assert!(has_inferred_boolean_return(arrow, &a_ctx));
     }
 }

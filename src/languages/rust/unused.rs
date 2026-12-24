@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::languages::{make_binding_site, BindingSite, ImportBinding};
+use crate::languages::{make_binding_site, BindingSite};
 
 use super::checks::is_test_module;
 
@@ -44,134 +44,20 @@ pub(super) fn collect_decl_bindings(node: Node<'_>, bytes: &[u8]) -> Vec<Binding
     out
 }
 
-pub(super) fn collect_import_bindings(root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {
-    let mut out = Vec::new();
-    walk_rust_imports(root, bytes, &mut out);
-    out
-}
-
-fn walk_rust_imports(container: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
-    let mut cursor = container.walk();
-    for child in container.children(&mut cursor) {
-        if child.kind() == "mod_item" && !is_test_module(child, bytes) {
-            if let Some(body) = child.child_by_field_name("body") {
-                walk_rust_imports(body, bytes, out);
-            }
-            continue;
-        }
-        if child.kind() != "use_declaration" || has_visibility_modifier(child) {
-            continue;
-        }
-        if let Some(arg) = child.child_by_field_name("argument") {
-            collect_use_bindings(arg, child.id(), bytes, out);
-        }
-    }
-}
-
-fn has_visibility_modifier(node: Node<'_>) -> bool {
-    let mut cursor = node.walk();
-    let found = node
-        .children(&mut cursor)
-        .any(|child| child.kind() == "visibility_modifier");
-    found
-}
-
-fn collect_use_bindings(
-    node: Node<'_>,
-    stmt_id: usize,
-    bytes: &[u8],
-    out: &mut Vec<ImportBinding>,
-) {
-    match node.kind() {
-        "scoped_use_list" => collect_scoped_use_list(node, stmt_id, bytes, out),
-        "use_list" => collect_use_list_children(node, stmt_id, bytes, out),
-        "use_as_clause" => {
-            if let Some(alias) = node.child_by_field_name("alias") {
-                push_rust_import_site(alias, stmt_id, bytes, out);
-            }
-        }
-        "scoped_identifier" => {
-            if let Some(name) = node.child_by_field_name("name") {
-                push_rust_import_site(name, stmt_id, bytes, out);
-            }
-        }
-        "identifier" => push_rust_import_site(node, stmt_id, bytes, out),
-        _ => {}
-    }
-}
-
-fn collect_scoped_use_list(
-    node: Node<'_>,
-    stmt_id: usize,
-    bytes: &[u8],
-    out: &mut Vec<ImportBinding>,
-) {
-    let Some(list) = node.child_by_field_name("list") else {
-        return;
-    };
-    let mut cursor = list.walk();
-    for child in list.named_children(&mut cursor) {
-        if child.kind() == "self" {
-            push_self_use_binding(node, stmt_id, bytes, out);
-        } else {
-            collect_use_bindings(child, stmt_id, bytes, out);
-        }
-    }
-}
-
-fn collect_use_list_children(
-    node: Node<'_>,
-    stmt_id: usize,
-    bytes: &[u8],
-    out: &mut Vec<ImportBinding>,
-) {
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        collect_use_bindings(child, stmt_id, bytes, out);
-    }
-}
-
-fn push_self_use_binding(
-    scoped: Node<'_>,
-    stmt_id: usize,
-    bytes: &[u8],
-    out: &mut Vec<ImportBinding>,
-) {
-    let Some(path) = scoped.child_by_field_name("path") else {
-        return;
-    };
-    let target = if path.kind() == "scoped_identifier" {
-        path.child_by_field_name("name")
-    } else {
-        Some(path)
-    };
-    if let Some(node) = target.filter(|cand| cand.kind() == "identifier") {
-        push_rust_import_site(node, stmt_id, bytes, out);
-    }
-}
-
-fn push_rust_import_site(
-    node: Node<'_>,
-    stmt_id: usize,
-    bytes: &[u8],
-    out: &mut Vec<ImportBinding>,
-) {
-    if let Some(site) = make_binding_site(node, bytes) {
-        if !site.name.starts_with('_') && site.name != "self" {
-            out.push(ImportBinding {
-                import_node_id: stmt_id,
-                name: site.name,
-                line: site.line,
-                column: site.column,
-            });
-        }
-    }
-}
-
 pub(super) fn collect_private_functions(root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
     let mut out = Vec::new();
     collect_module_fns(root, bytes, &mut out);
     out
+}
+
+fn has_visibility_modifier(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "visibility_modifier" {
+            return true;
+        }
+    }
+    false
 }
 
 fn collect_param_bindings(params: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
@@ -289,24 +175,6 @@ pub fn exposed() {}
             .map(|site| site.name)
             .collect();
         assert_eq!(decl_names, vec!["local_x"]);
-    }
-
-    #[test]
-    fn collects_private_use_bindings_and_ignores_reexports_and_globs() {
-        let source = "\
-use std::collections::{HashMap, BTreeMap as Map, self};
-use crate::lint::*;
-pub use crate::config::LintConfig;
-use std::io::Write as _;
-#[cfg(test)]
-mod suite { use std::path::PathBuf; }
-";
-        let tree = parse_source(&RUST, source).unwrap();
-        let names: Vec<String> = collect_import_bindings(tree.root_node(), source.as_bytes())
-            .into_iter()
-            .map(|imp| imp.name)
-            .collect();
-        assert_eq!(names, vec!["HashMap", "Map", "collections"]);
     }
 
     fn find_lets<'a>(node: Node<'a>) -> Vec<Node<'a>> {

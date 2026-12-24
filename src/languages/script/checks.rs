@@ -48,7 +48,7 @@ pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
         )
 }
 
-pub(super) fn is_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn check_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
     if node.kind() != "catch_clause" {
         return None;
     }
@@ -105,5 +105,29 @@ mod tests {
         assert!(found.bindings.contains(&"computeSum".to_string()));
         assert!(found.bindings.contains(&"x".to_string()));
         assert_eq!(found.prints, 1);
+    }
+
+    #[test]
+    fn flags_empty_and_comment_only_catch_blocks_and_warn_info_prints() {
+        let source = "\
+function f() {
+  try { console.warn(1); } catch {}
+  try { console.info(2); } catch (err) { /* ignore */ }
+  try { console.debug(3); } catch (err) { throw err; }
+}
+";
+        let tree = parse_source(&JAVASCRIPT, source).unwrap();
+        let bytes = source.as_bytes();
+        let mut swallowed = 0usize;
+        let mut prints = 0usize;
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            swallowed += usize::from(check_swallowed_error(node, bytes).is_some());
+            prints += usize::from(is_debug_print(node, bytes));
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        assert_eq!(swallowed, 2);
+        assert_eq!(prints, 3);
     }
 }

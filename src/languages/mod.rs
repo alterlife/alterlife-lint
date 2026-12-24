@@ -144,7 +144,7 @@ pub trait Analyzer: Sync {
         false
     }
 
-    fn is_swallowed_error(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
+    fn check_swallowed_error(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
         None
     }
 
@@ -182,6 +182,14 @@ pub trait Analyzer: Sync {
 
     fn allows_same_scope_shadowing(&self) -> bool {
         true
+    }
+
+    fn allows_forward_captures(&self) -> bool {
+        false
+    }
+
+    fn is_function_scoped_decl(&self, _node: Node<'_>) -> bool {
+        false
     }
 
     fn decl_value_field(&self, _kind: &str) -> Option<&'static str> {

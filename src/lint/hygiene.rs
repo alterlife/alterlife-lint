@@ -86,11 +86,17 @@ pub fn check_terse_patterns(
     pos: SourcePos,
     session: &mut LintSession<'_>,
 ) {
-    let allow_cli_stdio = session.path.file_name().and_then(|s| s.to_str()) == Some("main.rs");
-    let is_print = ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes)
-        || (!allow_cli_stdio && ast_ctx.analyzer.is_cli_stdio_print(node, ast_ctx.bytes));
-    if !ast_ctx.in_tests && is_print {
-        session.emit(pos, "no-debug-print", "Debug print found outside tests");
+    let allow_cli_stdio =
+        is_rust_cli_entrypoint(session.path) || is_inside_python_main(node, ast_ctx.bytes);
+    let is_debug = ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes);
+    let is_stdio = !allow_cli_stdio && ast_ctx.analyzer.is_cli_stdio_print(node, ast_ctx.bytes);
+    if !ast_ctx.in_tests && (is_debug || is_stdio) {
+        let msg = if is_stdio {
+            "Stdout/stderr print found outside CLI entrypoint"
+        } else {
+            "Debug print found outside tests"
+        };
+        session.emit(pos, "no-debug-print", msg);
     }
     if is_else_after_return(node, ast_ctx.analyzer) {
         session.emit(
@@ -137,18 +143,58 @@ fn looks_like_commented_code(raw: &str) -> bool {
     inner == "}" || (has_block_tail && inner.contains('('))
 }
 
+fn is_rust_cli_entrypoint(path: &std::path::Path) -> bool {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|comp| comp.as_os_str().to_str())
+        .collect();
+    if parts == ["main.rs"] || parts.last() == Some(&"build.rs") {
+        return true;
+    }
+    if parts.ends_with(&["src", "main.rs"]) {
+        return true;
+    }
+    parts.windows(2).any(|pair| pair == ["src", "bin"]) || parts.contains(&"examples")
+}
+
+fn is_inside_python_main(node: Node<'_>, bytes: &[u8]) -> bool {
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        if parent.kind() == "function_definition" {
+            return parent
+                .child_by_field_name("name")
+                .and_then(|name| name.utf8_text(bytes).ok())
+                == Some("main");
+        }
+        current = parent.parent();
+    }
+    false
+}
+
 fn is_suppression_comment(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    [
+    if is_doc_comment(raw) {
+        return false;
+    }
+    let body = raw.trim_start_matches(['/', '#', '*', ' ']).trim();
+    let lower = body.to_ascii_lowercase();
+    let ts_or_eslint = [
         "@ts-ignore",
         "@ts-expect-error",
         "@ts-nocheck",
         "eslint-disable",
-        "noqa",
-        "type: ignore",
     ]
     .iter()
-    .any(|marker| lower.contains(marker))
+    .any(|marker| lower.starts_with(marker));
+    if ts_or_eslint {
+        return true;
+    }
+    has_directive_prefix(&lower, "noqa") || has_directive_prefix(&lower, "type: ignore")
+}
+
+fn has_directive_prefix(lower: &str, directive: &str) -> bool {
+    lower
+        .strip_prefix(directive)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '[', ' ', '\t']))
 }
 
 fn is_doc_comment(raw: &str) -> bool {
@@ -164,35 +210,30 @@ fn is_narration_comment(raw: &str) -> bool {
     }
     let inner = raw.trim_start_matches(['/', '#', '*', ' ']).trim();
     let lower = inner.to_ascii_lowercase();
-    let process_prefix = ["first ", "then ", "next ", "now ", "step "]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix));
-    if process_prefix {
+    if is_numbered_step_prefix(&lower) {
         return true;
     }
     [
         "changed to ",
         "changed from ",
-        "updated to ",
-        "updated from ",
-        "moved from ",
-        "moved to ",
         "renamed from ",
         "renamed to ",
-        "switched to ",
         "switched from ",
+        "switched to ",
         "migrated from ",
         "migrated to ",
-        "added for ",
-        "removed for ",
         "fix for ",
         "fixes #",
-        "previously ",
-        "used to ",
         "per review",
     ]
     .iter()
     .any(|phrase| lower.contains(phrase))
+}
+
+fn is_numbered_step_prefix(lower: &str) -> bool {
+    lower
+        .strip_prefix("step ")
+        .is_some_and(|rest| rest.chars().next().is_some_and(|ch| ch.is_ascii_digit()))
 }
 
 fn is_else_after_return(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
@@ -270,12 +311,66 @@ mod tests {
         check_comment_ratio(&source, 4, 0, &mut session);
         assert_eq!(session.diagnostics.len(), 1);
         assert_eq!(session.diagnostics[0].rule, "max-comment-ratio");
+    }
 
-        assert!(is_suppression_comment("// @ts-ignore"));
-        assert!(is_suppression_comment("# noqa: F401"));
-        assert!(is_narration_comment("// First fetch user"));
-        assert!(is_narration_comment("// changed to batch API"));
-        assert!(!is_narration_comment("/// First line of doc"));
+    #[test]
+    fn checks_comment_suppressions_narration_and_test_exemptions() {
+        let source = "\
+# noqa: F401
+# type: ignore[misc]
+# Step 1: fetch batch
+# changed to batch API
+# First byte is a version tag
+# Key used to sign webhook payloads
+# explains why eslint-disable is banned
+";
+        let tree = parse_source(&PYTHON, source).unwrap();
+        let cfg = LintConfig::default();
+        let mut prod = LintSession::new(&cfg, Path::new("app.py"));
+        let mut test_sess = LintSession::new(&cfg, Path::new("tests/test_app.py"));
+        let prod_ctx = AstContext {
+            analyzer: &PYTHON,
+            bytes: source.as_bytes(),
+            line_offset: 0,
+            in_tests: false,
+        };
+        let test_ctx = AstContext {
+            in_tests: true,
+            ..prod_ctx
+        };
+        let mut cursor = tree.root_node().walk();
+        for child in tree.root_node().children(&mut cursor) {
+            if child.kind() == "comment" {
+                let pos = SourcePos {
+                    line: child.start_position().row + 1,
+                    column: 1,
+                };
+                check_comment(child, &prod_ctx, pos, &mut prod);
+                check_comment(child, &test_ctx, pos, &mut test_sess);
+            }
+        }
+        let prod_rules: Vec<(&str, usize)> = prod
+            .diagnostics
+            .iter()
+            .map(|d| (d.rule.as_str(), d.line))
+            .collect();
+        assert_eq!(
+            prod_rules,
+            vec![
+                ("no-suppression", 1),
+                ("no-suppression", 2),
+                ("no-narration-comment", 3),
+                ("no-narration-comment", 4),
+            ]
+        );
+        assert!(!test_sess
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "no-suppression"));
+        assert!(is_rust_cli_entrypoint(Path::new("src/main.rs")));
+        assert!(is_rust_cli_entrypoint(Path::new("src/bin/tool.rs")));
+        assert!(is_rust_cli_entrypoint(Path::new("build.rs")));
+        assert!(!is_rust_cli_entrypoint(Path::new("src/sub/main.rs")));
     }
 
     #[test]

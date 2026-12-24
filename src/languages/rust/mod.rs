@@ -6,7 +6,7 @@ use tree_sitter::{Language, Node};
 
 use crate::index::IndexSink;
 
-use super::{Analyzer, BindingSite, ImportBinding, SyntaxKinds};
+use super::{Analyzer, BindingSite, SyntaxKinds};
 
 /// Rust language analyzer: exposes the external `Analyzer` contract and syntax taxonomy.
 pub struct Rust;
@@ -83,8 +83,8 @@ impl Analyzer for Rust {
         checks::is_suppressed_attr(node, bytes)
     }
 
-    fn is_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
-        checks::is_swallowed_error(node, bytes)
+    fn check_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
+        checks::check_swallowed_error(node, bytes)
     }
 
     fn check_safety(&self, node: Node<'_>, bytes: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -121,10 +121,6 @@ impl Analyzer for Rust {
 
     fn collect_param_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
         unused::collect_fn_param_bindings(fn_node, bytes)
-    }
-
-    fn collect_import_bindings(&self, root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {
-        unused::collect_import_bindings(root, bytes)
     }
 
     fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {

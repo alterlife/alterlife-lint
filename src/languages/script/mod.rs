@@ -110,8 +110,8 @@ impl Analyzer for ScriptAnalyzer {
         checks::is_debug_print(node, bytes)
     }
 
-    fn is_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
-        checks::is_swallowed_error(node, bytes)
+    fn check_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
+        checks::check_swallowed_error(node, bytes)
     }
 
     fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
@@ -124,6 +124,23 @@ impl Analyzer for ScriptAnalyzer {
 
     fn is_non_value_ref(&self, node: Node<'_>, parent: Node<'_>) -> bool {
         unused::is_non_value_ref(node, parent)
+    }
+
+    fn is_scope_boundary(&self, kind: &str) -> bool {
+        self.syntax().is_block(kind)
+            || self.syntax().is_function(kind)
+            || matches!(kind, "for_statement" | "for_in_statement")
+    }
+
+    fn allows_forward_captures(&self) -> bool {
+        true
+    }
+
+    fn is_function_scoped_decl(&self, node: Node<'_>) -> bool {
+        node.kind() == "variable_declarator"
+            && node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "variable_declaration")
     }
 
     fn decl_value_field(&self, kind: &str) -> Option<&'static str> {

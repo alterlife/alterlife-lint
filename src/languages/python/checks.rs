@@ -40,7 +40,7 @@ pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
             == Some("print")
 }
 
-pub(super) fn is_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn check_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
     if node.kind() != "except_clause" {
         return None;
     }
@@ -114,5 +114,34 @@ class Runner:
         assert!(found.bindings.contains(&"count".to_string()));
         assert!(found.bindings.contains(&"limit".to_string()));
         assert!(found.bindings.contains(&"total".to_string()));
+    }
+
+    #[test]
+    fn flags_empty_except_pass_and_ellipsis_but_allows_handlers() {
+        let source = "\
+def demo(fn):
+    try:
+        return fn()
+    except ValueError:
+        pass
+    try:
+        return fn()
+    except TypeError:
+        ...
+    try:
+        return fn()
+    except KeyError:
+        return None
+";
+        let tree = parse_source(&PYTHON, source).unwrap();
+        let bytes = source.as_bytes();
+        let mut hits = 0usize;
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            hits += usize::from(check_swallowed_error(node, bytes).is_some());
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        assert_eq!(hits, 2);
     }
 }

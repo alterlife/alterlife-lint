@@ -75,8 +75,8 @@ impl Analyzer for Python {
         checks::is_debug_print(node, bytes)
     }
 
-    fn is_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
-        checks::is_swallowed_error(node, bytes)
+    fn check_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
+        checks::check_swallowed_error(node, bytes)
     }
 
     fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
@@ -92,19 +92,15 @@ impl Analyzer for Python {
     }
 
     fn is_scope_boundary(&self, kind: &str) -> bool {
-        matches!(
-            kind,
-            "function_definition"
-                | "lambda"
-                | "list_comprehension"
-                | "dictionary_comprehension"
-                | "set_comprehension"
-                | "generator_expression"
-        )
+        matches!(kind, "function_definition" | "lambda")
     }
 
     fn allows_same_scope_shadowing(&self) -> bool {
         false
+    }
+
+    fn allows_forward_captures(&self) -> bool {
+        true
     }
 
     fn decl_value_field(&self, kind: &str) -> Option<&'static str> {

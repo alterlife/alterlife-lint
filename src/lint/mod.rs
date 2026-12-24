@@ -1,3 +1,4 @@
+mod chains;
 pub mod complexity;
 pub mod hygiene;
 pub mod naming;
@@ -222,7 +223,7 @@ fn inspect_non_comment_node(
                 "Lint suppression attribute is disallowed outside tests",
             );
         }
-        if let Some(msg) = ast_ctx.analyzer.is_swallowed_error(node, ast_ctx.bytes) {
+        if let Some(msg) = ast_ctx.analyzer.check_swallowed_error(node, ast_ctx.bytes) {
             session.emit(pos, "no-swallowed-error", msg);
         }
     }

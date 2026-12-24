@@ -49,15 +49,41 @@ pub(super) fn is_suppressed_attr(node: Node<'_>, bytes: &[u8]) -> bool {
     if !matches!(node.kind(), "attribute_item" | "inner_attribute_item") {
         return false;
     }
-    node.utf8_text(bytes)
-        .ok()
-        .is_some_and(|raw| raw.contains("allow("))
+    let mut cursor = node.walk();
+    let Some(attr) = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "attribute")
+    else {
+        return false;
+    };
+    is_allow_attribute(attr, bytes)
 }
 
-pub(super) fn is_swallowed_error(node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
-    if is_field_call(node, bytes, "expect") {
-        return Some(".expect() panics instead of propagating error");
-    }
+fn is_allow_attribute(attr: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(name) = attr.named_child(0).and_then(|n| n.utf8_text(bytes).ok()) else {
+        return false;
+    };
+    name == "allow" || (name == "cfg_attr" && has_allow_in_cfg_attr(attr, bytes))
+}
+
+fn has_allow_in_cfg_attr(attr: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(args) = attr.child_by_field_name("arguments") else {
+        return false;
+    };
+    let mut cursor = args.walk();
+    let children: Vec<Node<'_>> = args.named_children(&mut cursor).collect();
+    let has_token_allow = children.windows(2).any(|pair| {
+        pair[0].kind() == "identifier"
+            && pair[0].utf8_text(bytes).ok() == Some("allow")
+            && pair[1].kind() == "token_tree"
+    });
+    has_token_allow
+        || children.iter().any(|arg| {
+            matches!(arg.kind(), "meta_item" | "attribute") && is_allow_attribute(*arg, bytes)
+        })
+}
+
+pub(super) fn check_swallowed_error(node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
     if node.kind() == "expression_statement"
         && node
             .named_child(0)
@@ -83,8 +109,11 @@ pub(super) fn check_safety(node: Node<'_>, bytes: &[u8]) -> Option<(&'static str
     if node.kind() == "function_item" && is_unsafe_rust_fn(node, bytes) {
         return Some(("no-unsafe", "unsafe fn is disallowed"));
     }
-    if is_unwrap_call(node, bytes) {
+    if is_field_call(node, bytes, "unwrap") {
         return Some(("no-unwrap", ".unwrap() is disallowed outside tests"));
+    }
+    if is_field_call(node, bytes, "expect") {
+        return Some(("no-unwrap", ".expect() panics instead of propagating error"));
     }
     None
 }
@@ -131,10 +160,6 @@ fn is_unsafe_rust_fn(node: Node<'_>, bytes: &[u8]) -> bool {
                 .is_ok_and(|text| text.contains("unsafe"))
     });
     is_unsafe
-}
-
-fn is_unwrap_call(node: Node<'_>, bytes: &[u8]) -> bool {
-    is_field_call(node, bytes, "unwrap")
 }
 
 fn is_field_call(node: Node<'_>, bytes: &[u8], method: &str) -> bool {
@@ -218,5 +243,43 @@ mod unit_suite {}
         assert_eq!(found.bool_fns, 1);
         assert!(found.bindings.contains(&"flag".to_string()));
         assert!(found.bindings.contains(&"picked".to_string()));
+    }
+
+    #[test]
+    fn checks_allow_attributes_swallowed_ok_expect_and_cli_stdio() {
+        let source = "\
+#[allow(dead_code)]
+#[allow (unused)]
+#[cfg_attr(test, allow(clippy::all))]
+#[disallow(unsafe_code)]
+#[doc = \"example: #[allow(dead_code)]\"]
+#[serde(alias = \"allow(all)\")]
+fn run_checks(raw: &str) {
+    println!(\"hi\");
+    eprintln!(\"err\");
+    raw.parse::<i32>().ok();
+    let _ = raw.parse::<i32>().ok();
+    let _ = raw.parse::<i32>().expect(\"bad\");
+}
+";
+        let tree = parse_source(&RUST, source).unwrap();
+        let bytes = source.as_bytes();
+        let mut allows = 0usize;
+        let mut swallowed = 0usize;
+        let mut unwraps = 0usize;
+        let mut stdio = 0usize;
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            allows += usize::from(is_suppressed_attr(node, bytes));
+            swallowed += usize::from(check_swallowed_error(node, bytes).is_some());
+            unwraps += usize::from(check_safety(node, bytes).is_some());
+            stdio += usize::from(is_cli_stdio_print(node, bytes));
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        assert_eq!(allows, 3);
+        assert_eq!(swallowed, 1);
+        assert_eq!(unwraps, 1);
+        assert_eq!(stdio, 2);
     }
 }

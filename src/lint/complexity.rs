@@ -1,6 +1,7 @@
 use tree_sitter::Node;
 
 use crate::languages::{Analyzer, SyntaxKinds};
+use crate::lint::chains::max_call_chain_depth;
 use crate::lint::{AstContext, LintSession, SourcePos};
 
 /// Measures function body lines, statements, cyclomatic complexity, nesting, parameters, and returns.
@@ -249,11 +250,6 @@ fn walk_cognitive(
         visit_if_cognitive(node, nesting, walk);
         return;
     }
-    if is_flat_else_clause(node.kind()) {
-        walk.total += 1;
-        walk_children_cognitive(node, nesting + 1, None, walk);
-        return;
-    }
     let adds_nesting = is_cognitive_nesting_branch(node.kind());
     if adds_nesting {
         walk.total += 1 + nesting;
@@ -266,6 +262,10 @@ fn visit_if_cognitive(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'
         .parent()
         .is_some_and(|parent| parent.kind() == "else_clause" || is_if_alternative(parent, node));
     walk.total += if is_else_if { 1 } else { 1 + nesting };
+    if node.kind() == "if_statement" && has_python_clauses(node) {
+        visit_python_if(node, nesting, walk);
+        return;
+    }
     if let Some(cond) = node.child_by_field_name("condition") {
         walk_cognitive(cond, nesting, None, walk);
     }
@@ -273,26 +273,68 @@ fn visit_if_cognitive(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'
         walk_cognitive(cons, nesting + 1, None, walk);
     }
     if let Some(alt) = node.child_by_field_name("alternative") {
-        let alt_nesting = if is_else_if_child(alt) {
-            nesting
-        } else {
-            nesting + 1
-        };
-        walk_cognitive(alt, alt_nesting, None, walk);
-    }
-    if node.kind() == "if_statement" {
-        visit_python_elif_else(node, nesting, walk);
+        visit_else_alternative(alt, nesting, walk);
     }
 }
 
-fn visit_python_elif_else(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>) {
+fn has_python_clauses(node: Node<'_>) -> bool {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        if child.kind() == "elif_clause" {
-            walk.total += 1;
-            walk_children_cognitive(child, nesting + 1, None, walk);
+        if matches!(child.kind(), "elif_clause" | "else_clause") {
+            return child.child_by_field_name("consequence").is_some()
+                || child.child_by_field_name("body").is_some();
         }
     }
+    false
+}
+
+fn visit_python_if(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "elif_clause" => {
+                walk.total += 1;
+                if let Some(cond) = child.child_by_field_name("condition") {
+                    walk_cognitive(cond, nesting, None, walk);
+                }
+                if let Some(cons) = child.child_by_field_name("consequence") {
+                    walk_cognitive(cons, nesting + 1, None, walk);
+                }
+            }
+            "else_clause" => {
+                walk.total += 1;
+                walk_children_cognitive(child, nesting + 1, None, walk);
+            }
+            _ => {
+                let is_cond = node
+                    .child_by_field_name("condition")
+                    .is_some_and(|cond| cond.id() == child.id());
+                walk_cognitive(
+                    child,
+                    if is_cond { nesting } else { nesting + 1 },
+                    None,
+                    walk,
+                );
+            }
+        }
+    }
+}
+
+fn visit_else_alternative(alt: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>) {
+    if is_if_node(alt.kind()) {
+        walk_cognitive(alt, nesting, None, walk);
+        return;
+    }
+    if alt.kind() == "else_clause" {
+        if let Some(inner_if) = alt.named_child(0).filter(|child| is_if_node(child.kind())) {
+            walk_cognitive(inner_if, nesting, None, walk);
+            return;
+        }
+        walk.total += 1;
+        walk_children_cognitive(alt, nesting + 1, None, walk);
+        return;
+    }
+    walk_cognitive(alt, nesting + 1, None, walk);
 }
 
 fn is_if_alternative(parent: Node<'_>, child: Node<'_>) -> bool {
@@ -300,16 +342,6 @@ fn is_if_alternative(parent: Node<'_>, child: Node<'_>) -> bool {
         && parent
             .child_by_field_name("alternative")
             .is_some_and(|alt| alt.id() == child.id())
-}
-
-fn is_else_if_child(alt: Node<'_>) -> bool {
-    if is_if_node(alt.kind()) {
-        return true;
-    }
-    alt.kind() == "else_clause"
-        && alt
-            .named_child(0)
-            .is_some_and(|inner| is_if_node(inner.kind()))
 }
 
 fn walk_children_cognitive(
@@ -326,10 +358,6 @@ fn walk_children_cognitive(
 
 fn is_if_node(kind: &str) -> bool {
     matches!(kind, "if_expression" | "if_statement")
-}
-
-fn is_flat_else_clause(kind: &str) -> bool {
-    kind == "else_clause"
 }
 
 fn is_cognitive_nesting_branch(kind: &str) -> bool {
@@ -362,69 +390,6 @@ fn logical_op_token<'a>(node: Node<'_>, syntax: &SyntaxKinds, bytes: &'a [u8]) -
         .child_by_field_name("operator")
         .and_then(|op_node| op_node.utf8_text(bytes).ok())?;
     syntax.logical_operator_tokens.contains(&op).then_some(op)
-}
-
-fn max_call_chain_depth(body: Node<'_>, syntax: &SyntaxKinds) -> usize {
-    let mut max_seen = 0usize;
-    walk_call_chains(body, syntax, &mut max_seen);
-    max_seen
-}
-
-fn walk_call_chains(node: Node<'_>, syntax: &SyntaxKinds, max_seen: &mut usize) {
-    if syntax.is_function(node.kind()) {
-        return;
-    }
-    if is_call_node(node.kind()) && !is_callee_receiver(node) {
-        *max_seen = (*max_seen).max(call_chain_len(node));
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        walk_call_chains(child, syntax, max_seen);
-    }
-}
-
-fn call_chain_len(mut node: Node<'_>) -> usize {
-    let mut depth = 0usize;
-    while is_call_node(node.kind()) {
-        let Some(raw_callee) = node.child_by_field_name("function") else {
-            break;
-        };
-        let callee = if raw_callee.kind() == "generic_function" {
-            raw_callee
-                .child_by_field_name("function")
-                .unwrap_or(raw_callee)
-        } else {
-            raw_callee
-        };
-        if !matches!(
-            callee.kind(),
-            "field_expression" | "member_expression" | "attribute"
-        ) {
-            break;
-        }
-        depth += 1;
-        let Some(recv) = callee
-            .child_by_field_name("value")
-            .or_else(|| callee.child_by_field_name("object"))
-        else {
-            break;
-        };
-        node = recv;
-    }
-    depth
-}
-
-fn is_call_node(kind: &str) -> bool {
-    matches!(kind, "call_expression" | "call")
-}
-
-fn is_callee_receiver(node: Node<'_>) -> bool {
-    node.parent().is_some_and(|parent| {
-        matches!(
-            parent.kind(),
-            "field_expression" | "member_expression" | "attribute"
-        )
-    })
 }
 
 #[cfg(test)]
@@ -478,8 +443,45 @@ mod tests {
         let with_closure = "fn outer() {\n  let cb = |x: i32| { if x > 0 && x < 9 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 {} };\n}\n";
         assert!(!analyze_first_fn(&RUST, with_closure).contains(&"max-complexity".to_string()));
 
-        let py_branches = "def pick(code: int, x: int) -> bool:\n  return (code == 1 or code == 2 or code == 3 or code == 4 or code == 5 or code == 6 or code == 7) and x > 0\n";
-        assert!(!analyze_first_fn(&PYTHON, py_branches).contains(&"max-complexity".to_string()));
+        let py_branches = "def pick(code: int, x: int) -> bool:\n  return (code == 1 or code == 2 or code == 3 or code == 4 or code == 5 or code == 6 or code == 7 or code == 8 or code == 9 or code == 10) and x > 0\n";
+        assert!(analyze_first_fn(&PYTHON, py_branches).contains(&"max-complexity".to_string()));
+    }
+
+    #[test]
+    fn scores_flat_else_if_and_python_elif_else_without_double_counting() {
+        let rs_flat = "fn pick(a: bool, b: bool) { if a {} else if b {} else {} }\n";
+        let rs_tree = parse_source(&RUST, rs_flat).unwrap();
+        let rs_body = find_first_fn(rs_tree.root_node(), RUST.syntax())
+            .unwrap()
+            .child_by_field_name("body")
+            .unwrap();
+        assert_eq!(
+            compute_cognitive_complexity(rs_body, RUST.syntax(), rs_flat.as_bytes()),
+            3
+        );
+
+        let rs_else_nested =
+            "fn f(a: bool, b: bool, c: bool) { if a { if b {} } else { if c {} } }\n";
+        let n_tree = parse_source(&RUST, rs_else_nested).unwrap();
+        let n_body = find_first_fn(n_tree.root_node(), RUST.syntax())
+            .unwrap()
+            .child_by_field_name("body")
+            .unwrap();
+        assert_eq!(
+            compute_cognitive_complexity(n_body, RUST.syntax(), rs_else_nested.as_bytes()),
+            6
+        );
+
+        let py_src = "def f(a, b, x, y):\n  if a:\n    pass\n  elif b:\n    if x:\n      pass\n  else:\n    if y:\n      pass\n";
+        let py_tree = parse_source(&PYTHON, py_src).unwrap();
+        let py_body = find_first_fn(py_tree.root_node(), PYTHON.syntax())
+            .unwrap()
+            .child_by_field_name("body")
+            .unwrap();
+        assert_eq!(
+            compute_cognitive_complexity(py_body, PYTHON.syntax(), py_src.as_bytes()),
+            7
+        );
     }
 
     #[test]
@@ -501,5 +503,19 @@ fn tangled(a: bool, b: bool, c: bool, d: bool) {
 
         let chained = "fn pipe(xs: Vec<i32>) { xs.iter().copied().filter(|x| *x > 0).map(|x| x + 1).rev().collect::<Vec<_>>(); }\n";
         assert!(analyze_first_fn(&RUST, chained).contains(&"max-chain-depth".to_string()));
+
+        let chain_prop = "function f(xs) { return xs.a().b().c().d().e().f().length; }\n";
+        let js_tree = parse_source(&crate::languages::script::JAVASCRIPT, chain_prop).unwrap();
+        let js_body = find_first_fn(
+            js_tree.root_node(),
+            crate::languages::script::JAVASCRIPT.syntax(),
+        )
+        .unwrap()
+        .child_by_field_name("body")
+        .unwrap();
+        assert_eq!(
+            max_call_chain_depth(js_body, crate::languages::script::JAVASCRIPT.syntax()),
+            6
+        );
     }
 }
