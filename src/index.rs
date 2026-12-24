@@ -121,12 +121,12 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
 
-        let txt = base.join("notes.txt");
+        let notes_path = base.join("notes.txt");
         let py_file = base.join("job.py");
-        fs::write(&txt, "plain notes\n").unwrap();
+        fs::write(&notes_path, "plain notes\n").unwrap();
         fs::write(&py_file, "import sys\ndef run_job():\n    pass\n").unwrap();
 
-        assert!(analyze_file(&txt).unwrap().is_none());
+        assert!(analyze_file(&notes_path).unwrap().is_none());
         let json = run_index(std::slice::from_ref(&base)).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         let items = parsed.as_array().unwrap();

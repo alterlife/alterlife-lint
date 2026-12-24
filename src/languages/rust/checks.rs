@@ -16,10 +16,15 @@ pub(super) fn has_boolean_return(node: Node<'_>, bytes: &[u8]) -> bool {
 }
 
 pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
-    if parent.kind() == "mut_pattern" {
-        return parent
-            .named_child(0)
-            .is_some_and(|target| target.id() == node.id());
+    if matches!(
+        parent.kind(),
+        "closure_parameters"
+            | "mut_pattern"
+            | "tuple_pattern"
+            | "reference_pattern"
+            | "ref_pattern"
+    ) {
+        return node.kind() == "identifier";
     }
     matches!(
         parent.kind(),
@@ -59,26 +64,26 @@ pub(super) fn is_suppressed_attr(node: Node<'_>, bytes: &[u8]) -> bool {
     is_allow_attribute(attr, bytes)
 }
 
-fn is_allow_attribute(attr: Node<'_>, bytes: &[u8]) -> bool {
-    let Some(name) = attr
+fn is_allow_attribute(attribute: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(name) = attribute
         .named_child(0)
         .and_then(|child| child.utf8_text(bytes).ok())
     else {
         return false;
     };
-    name == "allow" || (name == "cfg_attr" && has_allow_in_cfg_attr(attr, bytes))
+    name == "allow" || (name == "cfg_attr" && has_allow_in_cfg_attr(attribute, bytes))
 }
 
-fn has_allow_in_cfg_attr(attr: Node<'_>, bytes: &[u8]) -> bool {
-    let Some(args) = attr.child_by_field_name("arguments") else {
+fn has_allow_in_cfg_attr(attribute: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(arguments) = attribute.child_by_field_name("arguments") else {
         return false;
     };
-    has_allow_in_token_tree(args, bytes)
+    has_allow_in_token_tree(arguments, bytes)
 }
 
-fn has_allow_in_token_tree(args: Node<'_>, bytes: &[u8]) -> bool {
-    let mut cursor = args.walk();
-    let children: Vec<Node<'_>> = args.named_children(&mut cursor).collect();
+fn has_allow_in_token_tree(arguments: Node<'_>, bytes: &[u8]) -> bool {
+    let mut cursor = arguments.walk();
+    let children: Vec<Node<'_>> = arguments.named_children(&mut cursor).collect();
     children.windows(2).any(|pair| {
         if pair[0].kind() != "identifier" || pair[1].kind() != "token_tree" {
             return false;
@@ -143,18 +148,18 @@ pub(super) fn is_test_module(node: Node<'_>, bytes: &[u8]) -> bool {
     if node.kind() != "mod_item" {
         return false;
     }
-    let mut prev = node.prev_sibling();
-    while let Some(sib) = prev {
-        if sib.kind() != "attribute_item" {
+    let mut previous = node.prev_sibling();
+    while let Some(sibling) = previous {
+        if sibling.kind() != "attribute_item" {
             break;
         }
-        if sib
+        if sibling
             .utf8_text(bytes)
             .is_ok_and(|text| text.contains("cfg(test)"))
         {
             return true;
         }
-        prev = sib.prev_sibling();
+        previous = sibling.prev_sibling();
     }
     false
 }

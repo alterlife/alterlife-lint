@@ -7,45 +7,45 @@ use crate::lint::{AstContext, LintSession, SourcePos};
 pub fn check_comment(
     node: Node<'_>,
     ast_ctx: &AstContext<'_>,
-    pos: SourcePos,
+    position: SourcePos,
     session: &mut LintSession<'_>,
 ) {
     let Ok(text) = node.utf8_text(ast_ctx.bytes) else {
         return;
     };
-    check_comment_markers(text, pos, session);
+    check_comment_markers(text, position, session);
     if !ast_ctx.in_tests && is_suppression_comment(text) {
         session.emit(
-            pos,
+            position,
             "no-suppression",
             "Lint or type suppression comment is disallowed outside tests",
         );
     }
     if is_narration_comment(text) {
         session.emit(
-            pos,
+            position,
             "no-narration-comment",
             "Comment narrates process steps or diff history",
         );
     }
 }
 
-fn check_comment_markers(text: &str, pos: SourcePos, session: &mut LintSession<'_>) {
+fn check_comment_markers(text: &str, position: SourcePos, session: &mut LintSession<'_>) {
     let upper = text.to_ascii_uppercase();
     if contains_marker_word(&upper, "TODO") || contains_marker_word(&upper, "FIXME") {
-        session.emit(pos, "no-todo", "TODO/FIXME comment left in source");
+        session.emit(position, "no-todo", "TODO/FIXME comment left in source");
     }
     let trimmed = text.trim_start_matches(['/', '#', '*', ' ']).trim();
     if (trimmed.starts_with("---") || trimmed.starts_with("===")) && trimmed.len() >= 6 {
         session.emit(
-            pos,
+            position,
             "section-divider-comment",
             "Section divider comment should be removed",
         );
     }
     if looks_like_commented_code(text) {
         session.emit(
-            pos,
+            position,
             "no-commented-code",
             "Commented-out code should be deleted",
         );
@@ -83,17 +83,21 @@ pub fn check_comment_ratio(
 pub fn check_terse_patterns(
     node: Node<'_>,
     ast_ctx: &AstContext<'_>,
-    pos: SourcePos,
+    position: SourcePos,
     session: &mut LintSession<'_>,
 ) {
     if !ast_ctx.in_tests {
         if ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes) {
-            session.emit(pos, "no-debug-print", "Debug print found outside tests");
+            session.emit(
+                position,
+                "no-debug-print",
+                "Debug print found outside tests",
+            );
         } else if ast_ctx.analyzer.is_cli_stdio_print(node, ast_ctx.bytes)
             && !is_allowed_cli_stdio(session.path, node, ast_ctx.bytes)
         {
             session.emit(
-                pos,
+                position,
                 "no-debug-print",
                 "Stdout/stderr print found outside CLI entrypoint",
             );
@@ -101,14 +105,14 @@ pub fn check_terse_patterns(
     }
     if is_else_after_return(node, ast_ctx.analyzer) {
         session.emit(
-            pos,
+            position,
             "no-else-after-return",
             "Redundant else branch after early exit",
         );
     }
     if is_redundant_bool_check(node, ast_ctx.bytes) {
         session.emit(
-            pos,
+            position,
             "no-redundant-boolean",
             "Redundant boolean literal or conditional return",
         );
@@ -116,11 +120,11 @@ pub fn check_terse_patterns(
 }
 
 fn contains_marker_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(idx, _)| {
-        let before_ok = idx == 0 || !text.as_bytes()[idx - 1].is_ascii_alphanumeric();
-        let after_idx = idx + word.len();
+    text.match_indices(word).any(|(offset, _)| {
+        let before_ok = offset == 0 || !text.as_bytes()[offset - 1].is_ascii_alphanumeric();
+        let after_offset = offset + word.len();
         let after_ok =
-            after_idx >= text.len() || !text.as_bytes()[after_idx].is_ascii_alphanumeric();
+            after_offset >= text.len() || !text.as_bytes()[after_offset].is_ascii_alphanumeric();
         before_ok && after_ok
     })
 }
@@ -137,7 +141,10 @@ fn looks_like_commented_code(raw: &str) -> bool {
         "fn ", "pub fn ", "def ", "const ", "let ", "import ", "export ", "return ", "if (",
         "for (",
     ];
-    if code_prefixes.iter().any(|kw| inner.starts_with(kw)) {
+    if code_prefixes
+        .iter()
+        .any(|keyword| inner.starts_with(keyword))
+    {
         return true;
     }
     let has_block_tail = matches!(inner.chars().last(), Some(';') | Some('{'));
@@ -145,8 +152,8 @@ fn looks_like_commented_code(raw: &str) -> bool {
 }
 
 fn is_allowed_cli_stdio(path: &std::path::Path, node: Node<'_>, bytes: &[u8]) -> bool {
-    let ext = path.extension().and_then(|ext| ext.to_str());
-    match ext {
+    let extension = path.extension().and_then(|file_ext| file_ext.to_str());
+    match extension {
         Some("rs") => is_rust_cli_entrypoint(path),
         Some("py") => is_inside_python_main(node, bytes),
         _ => false,
@@ -156,8 +163,8 @@ fn is_allowed_cli_stdio(path: &std::path::Path, node: Node<'_>, bytes: &[u8]) ->
 fn is_rust_cli_entrypoint(path: &std::path::Path) -> bool {
     let parts: Vec<&str> = path
         .components()
-        .filter(|comp| !matches!(comp, std::path::Component::CurDir))
-        .filter_map(|comp| comp.as_os_str().to_str())
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
+        .filter_map(|component| component.as_os_str().to_str())
         .collect();
     if parts == ["main.rs"] || parts.last() == Some(&"build.rs") {
         return true;
@@ -245,9 +252,11 @@ fn is_narration_comment(raw: &str) -> bool {
 }
 
 fn is_numbered_step_prefix(lower: &str) -> bool {
-    lower
-        .strip_prefix("step ")
-        .is_some_and(|rest| rest.chars().next().is_some_and(|ch| ch.is_ascii_digit()))
+    lower.strip_prefix("step ").is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_digit())
+    })
 }
 
 fn is_else_after_return(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
@@ -319,8 +328,8 @@ mod tests {
         assert!(looks_like_commented_code("# def dead():"));
         assert!(!looks_like_commented_code("// https://example.com/a(b);"));
 
-        let cfg = LintConfig::default();
-        let mut session = LintSession::new(&cfg, Path::new("ratio.py"));
+        let config = LintConfig::default();
+        let mut session = LintSession::new(&config, Path::new("ratio.py"));
         let source = "x = 1\n".repeat(20);
         check_comment_ratio(&source, 4, 0, &mut session);
         assert_eq!(session.diagnostics.len(), 1);
@@ -339,9 +348,9 @@ mod tests {
 # explains why eslint-disable is banned
 ";
         let tree = parse_source(&PYTHON, source).unwrap();
-        let cfg = LintConfig::default();
-        let mut prod = LintSession::new(&cfg, Path::new("app.py"));
-        let mut test_sess = LintSession::new(&cfg, Path::new("tests/test_app.py"));
+        let config = LintConfig::default();
+        let mut prod = LintSession::new(&config, Path::new("app.py"));
+        let mut test_sess = LintSession::new(&config, Path::new("tests/test_app.py"));
         let prod_ctx = AstContext {
             analyzer: &PYTHON,
             bytes: source.as_bytes(),
@@ -355,18 +364,18 @@ mod tests {
         let mut cursor = tree.root_node().walk();
         for child in tree.root_node().children(&mut cursor) {
             if child.kind() == "comment" {
-                let pos = SourcePos {
+                let position = SourcePos {
                     line: child.start_position().row + 1,
                     column: 1,
                 };
-                check_comment(child, &prod_ctx, pos, &mut prod);
-                check_comment(child, &test_ctx, pos, &mut test_sess);
+                check_comment(child, &prod_ctx, position, &mut prod);
+                check_comment(child, &test_ctx, position, &mut test_sess);
             }
         }
         let prod_rules: Vec<(&str, usize)> = prod
             .diagnostics
             .iter()
-            .map(|diag| (diag.rule.as_str(), diag.line))
+            .map(|diagnostic| (diagnostic.rule.as_str(), diagnostic.line))
             .collect();
         assert_eq!(
             prod_rules,
@@ -396,10 +405,10 @@ mod tests {
 
     #[test]
     fn allows_python_print_in_main_and_flags_helpers() {
-        let cfg = LintConfig::default();
+        let config = LintConfig::default();
         let py_main = "def main():\n  print('ok')\ndef helper():\n  print('bad')\n";
         let main_tree = parse_source(&PYTHON, py_main).unwrap();
-        let mut main_sess = LintSession::new(&cfg, Path::new("cli.py"));
+        let mut main_sess = LintSession::new(&config, Path::new("cli.py"));
         let main_ctx = AstContext {
             analyzer: &PYTHON,
             bytes: py_main.as_bytes(),
@@ -415,8 +424,8 @@ mod tests {
     fn flags_redundant_boolean_and_else_after_return_even_in_tests() {
         let source = "def test_flow(flag):\n  if flag == True:\n    return 1\n  else:\n    print(flag)\n    return 2\n";
         let tree = parse_source(&PYTHON, source).unwrap();
-        let cfg = LintConfig::default();
-        let mut session = LintSession::new(&cfg, Path::new("tests/flow.py"));
+        let config = LintConfig::default();
+        let mut session = LintSession::new(&config, Path::new("tests/flow.py"));
         let ast_ctx = AstContext {
             analyzer: &PYTHON,
             bytes: source.as_bytes(),
@@ -428,7 +437,7 @@ mod tests {
         let rules: Vec<&str> = session
             .diagnostics
             .iter()
-            .map(|d| d.rule.as_str())
+            .map(|diagnostic| diagnostic.rule.as_str())
             .collect();
         assert!(rules.contains(&"no-redundant-boolean"));
         assert!(rules.contains(&"no-else-after-return"));
@@ -436,8 +445,8 @@ mod tests {
     }
 
     fn walk_check(node: Node<'_>, ast_ctx: &AstContext<'_>, session: &mut LintSession<'_>) {
-        let pos = SourcePos { line: 1, column: 1 };
-        check_terse_patterns(node, ast_ctx, pos, session);
+        let position = SourcePos { line: 1, column: 1 };
+        check_terse_patterns(node, ast_ctx, position, session);
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             walk_check(child, ast_ctx, session);

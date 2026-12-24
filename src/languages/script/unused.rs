@@ -106,15 +106,15 @@ fn push_if_named(node: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
     }
 }
 
-fn collect_stmt_imports(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
-    let mut cursor = stmt.walk();
-    let Some(clause) = stmt
+fn collect_stmt_imports(statement: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
+    let mut cursor = statement.walk();
+    let Some(clause) = statement
         .children(&mut cursor)
         .find(|child| child.kind() == "import_clause")
     else {
         return;
     };
-    let stmt_id = stmt.id();
+    let stmt_id = statement.id();
     let mut clause_cursor = clause.walk();
     for child in clause.named_children(&mut clause_cursor) {
         collect_clause_bindings(child, stmt_id, bytes, out);
@@ -174,15 +174,15 @@ fn push_import_binding(node: Node<'_>, stmt_id: usize, bytes: &[u8], out: &mut V
     }
 }
 
-fn collect_top_arrow_fns(decl: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let mut cursor = decl.walk();
-    for child in decl.named_children(&mut cursor) {
+fn collect_top_arrow_fns(declaration: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
+    let mut cursor = declaration.walk();
+    for child in declaration.named_children(&mut cursor) {
         if child.kind() != "variable_declarator" {
             continue;
         }
         let is_fn = child
             .child_by_field_name("value")
-            .is_some_and(|val| matches!(val.kind(), "arrow_function" | "function_expression"));
+            .is_some_and(|rhs| matches!(rhs.kind(), "arrow_function" | "function_expression"));
         if is_fn {
             push_private_fn_name(child.child_by_field_name("name"), bytes, out);
         }
@@ -190,7 +190,7 @@ fn collect_top_arrow_fns(decl: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite
 }
 
 fn push_private_fn_name(node: Option<Node<'_>>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let Some(name_node) = node.filter(|cand| cand.kind() == "identifier") else {
+    let Some(name_node) = node.filter(|candidate| candidate.kind() == "identifier") else {
         return;
     };
     if let Some(site) = make_binding_site(name_node, bytes) {
@@ -221,7 +221,7 @@ export function exportedFn() {}
 
         let imports: Vec<String> = collect_import_bindings(root, bytes)
             .into_iter()
-            .map(|imp| imp.name)
+            .map(|import_binding| import_binding.name)
             .collect();
         assert_eq!(imports, vec!["defMod", "alpha", "betaLocal", "ns"]);
 

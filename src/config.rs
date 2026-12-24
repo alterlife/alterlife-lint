@@ -111,6 +111,7 @@ const STRICT_QUALITY_RULES: &[&str] = &[
     "no-swallowed-error",
     "no-debug-print",
     "vague-identifier",
+    "abbreviated-identifier",
     "vague-function-name",
     "boolean-predicate-name",
     "ticket-test-name",
@@ -185,7 +186,7 @@ impl LintConfig {
 fn apply_toml_file(path: &Path, config: &mut LintConfig) -> io::Result<HashMap<String, Severity>> {
     let raw = fs::read_to_string(path)?;
     let parsed: PartialConfig =
-        toml::from_str(&raw).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        toml::from_str(&raw).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let explicit_rules = parsed.rules.unwrap_or_default();
 
     if let Some(profile) = parsed.profile {
@@ -244,16 +245,16 @@ struct PartialConfig {
 fn find_config_near(roots: &[PathBuf]) -> Option<PathBuf> {
     let mut visited = Vec::new();
     for root in roots {
-        let Some(mut dir) = starting_dir(root) else {
+        let Some(mut directory) = starting_dir(root) else {
             continue;
         };
-        while !visited.contains(&dir) {
-            visited.push(dir.clone());
-            let candidate = dir.join("alterlife-lint.toml");
+        while !visited.contains(&directory) {
+            visited.push(directory.clone());
+            let candidate = directory.join("alterlife-lint.toml");
             if candidate.is_file() {
                 return Some(candidate);
             }
-            if !dir.pop() {
+            if !directory.pop() {
                 break;
             }
         }
@@ -317,8 +318,8 @@ mod tests {
         let bad_cfg = base.join("bad.toml");
         fs::write(&bad_cfg, "profile = [unclosed\n").unwrap();
 
-        let err = LintConfig::load(Some(&bad_cfg), None, &[]).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let load_error = LintConfig::load(Some(&bad_cfg), None, &[]).unwrap_err();
+        assert_eq!(load_error.kind(), io::ErrorKind::InvalidData);
 
         let _ = fs::remove_dir_all(&base);
     }

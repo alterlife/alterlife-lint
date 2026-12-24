@@ -157,11 +157,11 @@ fn match_dynamic_import_arg(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     if fn_node.kind() != "import" {
         return None;
     }
-    let arg = node.child_by_field_name("arguments")?.named_child(0)?;
-    if arg.kind() != "string" {
+    let argument = node.child_by_field_name("arguments")?.named_child(0)?;
+    if argument.kind() != "string" {
         return None;
     }
-    let raw = node_text(arg, bytes)?;
+    let raw = node_text(argument, bytes)?;
     Some(raw.trim_matches(['"', '\'', '`']).to_string())
 }
 
@@ -230,26 +230,24 @@ async function lazyLoad() { return import('./chunk'); }
         let mut sink = IndexSink::new(source.as_bytes(), 0);
         extract_ast(tree.root_node(), &mut sink);
 
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "./base"
+                && import_entry.symbol.as_deref() == Some("defaultExport")
+        }));
         assert!(sink
             .imports
             .iter()
-            .any(|imp| imp.module == "./base" && imp.symbol.as_deref() == Some("defaultExport")));
+            .any(|import_entry| import_entry.module == "./ns" && import_entry.symbol.is_none()));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "./mod" && import_entry.symbol.as_deref() == Some("beta")
+        }));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "./reexp" && import_entry.symbol.as_deref() == Some("gamma")
+        }));
         assert!(sink
             .imports
             .iter()
-            .any(|imp| imp.module == "./ns" && imp.symbol.is_none()));
-        assert!(sink
-            .imports
-            .iter()
-            .any(|imp| imp.module == "./mod" && imp.symbol.as_deref() == Some("beta")));
-        assert!(sink
-            .imports
-            .iter()
-            .any(|imp| imp.module == "./reexp" && imp.symbol.as_deref() == Some("gamma")));
-        assert!(sink
-            .imports
-            .iter()
-            .any(|imp| imp.module == "./chunk" && imp.symbol.is_none()));
+            .any(|import_entry| import_entry.module == "./chunk" && import_entry.symbol.is_none()));
         assert_eq!(sink.symbols.len(), 6);
     }
 }

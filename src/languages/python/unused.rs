@@ -147,7 +147,7 @@ fn push_unique_binding(node: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>)
     let Some(site) = make_binding_site(node, bytes) else {
         return;
     };
-    if site.name.starts_with('_') || out.iter().any(|prev| prev.name == site.name) {
+    if site.name.starts_with('_') || out.iter().any(|previous| previous.name == site.name) {
         return;
     }
     out.push(site);
@@ -168,18 +168,18 @@ fn walk_imports(node: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
     }
 }
 
-fn collect_import_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
-    let mut cursor = stmt.walk();
-    for child in stmt.named_children(&mut cursor) {
+fn collect_import_stmt(statement: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
         match child.kind() {
             "aliased_import" => {
                 if let Some(alias) = child.child_by_field_name("alias") {
-                    push_py_import(alias, stmt.id(), bytes, out);
+                    push_py_import(alias, statement.id(), bytes, out);
                 }
             }
             "dotted_name" => {
                 if let Some(root_ident) = child.named_child(0) {
-                    push_py_import(root_ident, stmt.id(), bytes, out);
+                    push_py_import(root_ident, statement.id(), bytes, out);
                 }
             }
             _ => {}
@@ -187,8 +187,8 @@ fn collect_import_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding
     }
 }
 
-fn collect_from_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
-    let mod_node = stmt.child_by_field_name("module_name");
+fn collect_from_stmt(statement: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
+    let mod_node = statement.child_by_field_name("module_name");
     if mod_node
         .and_then(|node| node.utf8_text(bytes).ok())
         .is_some_and(|name| name == "__future__")
@@ -196,9 +196,9 @@ fn collect_from_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>)
         return;
     }
     let mod_id = mod_node.map(|node| node.id());
-    let stmt_id = stmt.id();
-    let mut cursor = stmt.walk();
-    for child in stmt.named_children(&mut cursor) {
+    let stmt_id = statement.id();
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
         if Some(child.id()) != mod_id {
             push_from_import_child(child, stmt_id, bytes, out);
         }
@@ -264,7 +264,7 @@ def real_fn(self, count: int, _skip: int):
 
         let imports: Vec<String> = collect_import_bindings(root, bytes)
             .into_iter()
-            .map(|imp| imp.name)
+            .map(|import_binding| import_binding.name)
             .collect();
         assert_eq!(imports, vec!["os", "sys_mod", "Path", "PP"]);
 
@@ -275,7 +275,7 @@ def real_fn(self, count: int, _skip: int):
         let mut cursor = root.walk();
         let func_defs: Vec<Node<'_>> = root
             .children(&mut cursor)
-            .filter(|n| n.kind() == "function_definition")
+            .filter(|node| node.kind() == "function_definition")
             .collect();
         assert!(collect_param_bindings(func_defs[0], bytes).is_empty());
         let real_params: Vec<String> = collect_param_bindings(func_defs[2], bytes)

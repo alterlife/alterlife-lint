@@ -16,15 +16,15 @@ pub(super) fn has_inferred_boolean_return(fn_node: Node<'_>, ast_ctx: &AstContex
     if contains_yield_in_fn(body, syntax) {
         return false;
     }
-    let mut exprs = Vec::new();
+    let mut expression_list = Vec::new();
     let mut saw_bare_return = false;
-    collect_return_exprs(body, syntax, &mut exprs, &mut saw_bare_return);
+    collect_return_exprs(body, syntax, &mut expression_list, &mut saw_bare_return);
     !saw_bare_return
-        && !exprs.is_empty()
+        && !expression_list.is_empty()
         && has_guaranteed_return_in_body(body, syntax)
-        && exprs
+        && expression_list
             .iter()
-            .all(|expr| is_boolean_expr(*expr, ast_ctx.bytes))
+            .all(|expression| is_boolean_expr(*expression, ast_ctx.bytes))
 }
 
 fn is_non_bool_fn_kind(fn_node: Node<'_>) -> bool {
@@ -93,36 +93,37 @@ fn has_guaranteed_return_in_body(body: Node<'_>, syntax: &SyntaxKinds) -> bool {
     has_guaranteed_return_in_stmt(last, syntax)
 }
 
-fn has_guaranteed_return_in_stmt(stmt: Node<'_>, syntax: &SyntaxKinds) -> bool {
-    if stmt.kind().starts_with("return_") {
-        return stmt.named_child(0).is_some();
+fn has_guaranteed_return_in_stmt(statement: Node<'_>, syntax: &SyntaxKinds) -> bool {
+    if statement.kind().starts_with("return_") {
+        return statement.named_child(0).is_some();
     }
-    let Some(cons) = stmt
+    let Some(consequence) = statement
         .child_by_field_name("consequence")
-        .filter(|_| matches!(stmt.kind(), "if_statement" | "if_expression"))
+        .filter(|_| matches!(statement.kind(), "if_statement" | "if_expression"))
     else {
         return false;
     };
-    let cons_ok = has_guaranteed_return_in_branch(cons, syntax);
-    if stmt.kind() == "if_statement" && has_multi_python_alt(stmt) {
-        return cons_ok && has_guaranteed_return_in_python_alts(stmt, syntax);
+    let consequence_ok = has_guaranteed_return_in_branch(consequence, syntax);
+    if statement.kind() == "if_statement" && has_multi_python_alt(statement) {
+        return consequence_ok && has_guaranteed_return_in_python_alts(statement, syntax);
     }
-    cons_ok
-        && stmt
+    consequence_ok
+        && statement
             .child_by_field_name("alternative")
-            .is_some_and(|alt| has_guaranteed_return_in_alt(alt, syntax))
+            .is_some_and(|alternative| has_guaranteed_return_in_alt(alternative, syntax))
 }
 
-fn has_guaranteed_return_in_alt(alt: Node<'_>, syntax: &SyntaxKinds) -> bool {
-    if !matches!(alt.kind(), "else_clause" | "elif_clause") {
-        return has_guaranteed_return_in_stmt(alt, syntax);
+fn has_guaranteed_return_in_alt(alternative: Node<'_>, syntax: &SyntaxKinds) -> bool {
+    if !matches!(alternative.kind(), "else_clause" | "elif_clause") {
+        return has_guaranteed_return_in_stmt(alternative, syntax);
     }
-    let mut cursor = alt.walk();
-    let body = alt
+    let mut cursor = alternative.walk();
+    let body = alternative
         .child_by_field_name("consequence")
-        .or_else(|| alt.child_by_field_name("body"))
+        .or_else(|| alternative.child_by_field_name("body"))
         .or_else(|| {
-            alt.named_children(&mut cursor)
+            alternative
+                .named_children(&mut cursor)
                 .find(|child| !is_comment_kind(child.kind()))
         });
     body.is_some_and(|inner| has_guaranteed_return_in_branch(inner, syntax))
@@ -136,9 +137,9 @@ fn has_guaranteed_return_in_branch(node: Node<'_>, syntax: &SyntaxKinds) -> bool
     }
 }
 
-fn has_multi_python_alt(stmt: Node<'_>) -> bool {
-    let mut cursor = stmt.walk();
-    for child in stmt.named_children(&mut cursor) {
+fn has_multi_python_alt(statement: Node<'_>) -> bool {
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
         if child.kind() == "elif_clause" {
             return true;
         }
@@ -146,21 +147,21 @@ fn has_multi_python_alt(stmt: Node<'_>) -> bool {
     false
 }
 
-fn has_guaranteed_return_in_python_alts(stmt: Node<'_>, syntax: &SyntaxKinds) -> bool {
+fn has_guaranteed_return_in_python_alts(statement: Node<'_>, syntax: &SyntaxKinds) -> bool {
     let mut saw_else = false;
-    let mut cursor = stmt.walk();
-    for child in stmt.named_children(&mut cursor) {
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
         match child.kind() {
             "elif_clause" => {
                 let body = child.child_by_field_name("consequence");
-                if !body.is_some_and(|blk| has_guaranteed_return_in_branch(blk, syntax)) {
+                if !body.is_some_and(|block| has_guaranteed_return_in_branch(block, syntax)) {
                     return false;
                 }
             }
             "else_clause" => {
                 saw_else = true;
                 let body = child.child_by_field_name("body");
-                if !body.is_some_and(|blk| has_guaranteed_return_in_branch(blk, syntax)) {
+                if !body.is_some_and(|block| has_guaranteed_return_in_branch(block, syntax)) {
                     return false;
                 }
             }
@@ -170,24 +171,24 @@ fn has_guaranteed_return_in_python_alts(stmt: Node<'_>, syntax: &SyntaxKinds) ->
     saw_else
 }
 
-fn is_boolean_expr(expr: Node<'_>, bytes: &[u8]) -> bool {
-    match expr.kind() {
+fn is_boolean_expr(expression: Node<'_>, bytes: &[u8]) -> bool {
+    match expression.kind() {
         "true" | "false" | "boolean_literal" | "comparison_operator" | "not_operator" => true,
-        "parenthesized_expression" => expr
+        "parenthesized_expression" => expression
             .named_child(0)
             .is_some_and(|inner| is_boolean_expr(inner, bytes)),
-        "unary_expression" => expr
+        "unary_expression" => expression
             .child_by_field_name("operator")
             .and_then(|op| op.utf8_text(bytes).ok())
             .is_some_and(|op| op == "!"),
-        "binary_expression" => is_bool_binary(expr, bytes),
-        "call_expression" | "call" => is_bool_call(expr, bytes),
+        "binary_expression" => is_bool_binary(expression, bytes),
+        "call_expression" | "call" => is_bool_call(expression, bytes),
         _ => false,
     }
 }
 
-fn is_bool_binary(expr: Node<'_>, bytes: &[u8]) -> bool {
-    let Some(op) = expr
+fn is_bool_binary(expression: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(op) = expression
         .child_by_field_name("operator")
         .and_then(|node| node.utf8_text(bytes).ok())
     else {
@@ -197,10 +198,10 @@ fn is_bool_binary(expr: Node<'_>, bytes: &[u8]) -> bool {
         return true;
     }
     if matches!(op, "&&" | "||") {
-        let left_ok = expr
+        let left_ok = expression
             .child_by_field_name("left")
             .is_some_and(|operand| is_boolean_expr(operand, bytes));
-        let right_ok = expr
+        let right_ok = expression
             .child_by_field_name("right")
             .is_some_and(|operand| is_boolean_expr(operand, bytes));
         return left_ok && right_ok;
@@ -208,8 +209,8 @@ fn is_bool_binary(expr: Node<'_>, bytes: &[u8]) -> bool {
     false
 }
 
-fn is_bool_call(expr: Node<'_>, bytes: &[u8]) -> bool {
-    let Some(callee) = expr.child_by_field_name("function") else {
+fn is_bool_call(expression: Node<'_>, bytes: &[u8]) -> bool {
+    let Some(callee) = expression.child_by_field_name("function") else {
         return false;
     };
     let name = callee
@@ -248,19 +249,19 @@ mod tests {
             ("async def py_async(x):\n  return x > 0\n", false),
             ("def bare(x):\n  if x:\n    return\n  return True\n", false),
         ];
-        for (src, expected) in py_cases {
-            let tree = parse_source(&PYTHON, src).unwrap();
+        for (source, expected) in py_cases {
+            let tree = parse_source(&PYTHON, source).unwrap();
             let fn_node = tree.root_node().named_child(0).unwrap();
-            let ctx = AstContext {
+            let context = AstContext {
                 analyzer: &PYTHON,
-                bytes: src.as_bytes(),
+                bytes: source.as_bytes(),
                 line_offset: 0,
                 in_tests: false,
             };
             assert_eq!(
-                has_inferred_boolean_return(fn_node, &ctx),
+                has_inferred_boolean_return(fn_node, &context),
                 expected,
-                "{src}"
+                "{source}"
             );
         }
 
@@ -279,9 +280,9 @@ mod tests {
 
         let js_arrow = "const flag = x => x > 0;\n";
         let a_tree = parse_source(&JAVASCRIPT, js_arrow).unwrap();
-        let stmt = a_tree.root_node().named_child(0).unwrap();
-        let decl = stmt.named_child(0).unwrap();
-        let arrow = decl.child_by_field_name("value").unwrap();
+        let statement = a_tree.root_node().named_child(0).unwrap();
+        let declaration = statement.named_child(0).unwrap();
+        let arrow = declaration.child_by_field_name("value").unwrap();
         let a_ctx = AstContext {
             analyzer: &JAVASCRIPT,
             bytes: js_arrow.as_bytes(),

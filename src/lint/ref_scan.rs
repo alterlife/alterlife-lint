@@ -29,27 +29,32 @@ pub(super) fn visit_ref_idents(
     }
 }
 
+pub(super) fn collect_param_read_nodes<'a>(param: Node<'a>, out: &mut Vec<Node<'a>>) {
+    let default_expression = param
+        .child_by_field_name("value")
+        .or_else(|| param.child_by_field_name("right"));
+    if let Some(default_node) = default_expression {
+        out.push(default_node);
+    }
+    if let Some(pattern) = param
+        .child_by_field_name("pattern")
+        .or_else(|| param.child_by_field_name("left"))
+    {
+        collect_pattern_read_nodes(pattern, out);
+    } else if default_expression.is_none() {
+        collect_pattern_read_nodes(param, out);
+    }
+}
+
 pub(super) fn collect_pattern_read_nodes<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
     match node.kind() {
         "subscript" | "subscript_expression" | "attribute" | "member_expression" => {
             out.push(node);
         }
         "assignment_pattern" | "object_assignment_pattern" => {
-            if let Some(default_val) = node.child_by_field_name("right") {
-                out.push(default_val);
-            }
+            collect_assignment_pattern_reads(node, out);
         }
-        "pair_pattern" => {
-            if let Some(key) = node
-                .child_by_field_name("key")
-                .filter(|child| child.kind() == "computed_property_name")
-            {
-                out.push(key);
-            }
-            if let Some(val) = node.child_by_field_name("value") {
-                collect_pattern_read_nodes(val, out);
-            }
-        }
+        "pair_pattern" => collect_pair_pattern_reads(node, out),
         "object_pattern" | "array_pattern" | "pattern_list" | "tuple_pattern" | "list_pattern" => {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
@@ -57,6 +62,27 @@ pub(super) fn collect_pattern_read_nodes<'a>(node: Node<'a>, out: &mut Vec<Node<
             }
         }
         _ => {}
+    }
+}
+
+fn collect_assignment_pattern_reads<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+    if let Some(left) = node.child_by_field_name("left") {
+        collect_pattern_read_nodes(left, out);
+    }
+    if let Some(default_value) = node.child_by_field_name("right") {
+        out.push(default_value);
+    }
+}
+
+fn collect_pair_pattern_reads<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+    if let Some(key) = node
+        .child_by_field_name("key")
+        .filter(|child| child.kind() == "computed_property_name")
+    {
+        out.push(key);
+    }
+    if let Some(value) = node.child_by_field_name("value") {
+        collect_pattern_read_nodes(value, out);
     }
 }
 
@@ -88,32 +114,32 @@ fn is_inside_macro(mut node: Node<'_>) -> bool {
 
 fn for_each_braced_ident(raw: &str, on_ref: &mut impl FnMut(&str)) {
     let bytes = raw.as_bytes();
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] != b'{' {
-            idx += 1;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'{' {
+            index += 1;
             continue;
         }
-        if bytes.get(idx + 1) == Some(&b'{') {
-            idx += 2;
+        if bytes.get(index + 1) == Some(&b'{') {
+            index += 2;
             continue;
         }
-        let Some(end) = find_closing_brace(bytes, idx + 1) else {
+        let Some(end) = find_closing_brace(bytes, index + 1) else {
             break;
         };
-        if let Some(ident) = parse_format_ident(&raw[idx + 1..end]) {
+        if let Some(ident) = parse_format_ident(&raw[index + 1..end]) {
             on_ref(ident);
         }
-        idx = end + 1;
+        index = end + 1;
     }
 }
 
-fn find_closing_brace(bytes: &[u8], mut idx: usize) -> Option<usize> {
-    while idx < bytes.len() {
-        if bytes[idx] == b'}' {
-            return Some(idx);
+fn find_closing_brace(bytes: &[u8], mut index: usize) -> Option<usize> {
+    while index < bytes.len() {
+        if bytes[index] == b'}' {
+            return Some(index);
         }
-        idx += 1;
+        index += 1;
     }
     None
 }
@@ -126,7 +152,7 @@ fn parse_format_ident(inner: &str) -> Option<&str> {
     }
     if base
         .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .all(|character| character.is_ascii_alphanumeric() || character == '_')
     {
         Some(base)
     } else {

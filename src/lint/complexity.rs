@@ -8,7 +8,7 @@ use crate::lint::{AstContext, LintSession, SourcePos};
 pub fn check_function_limits(
     node: Node<'_>,
     ast_ctx: &AstContext<'_>,
-    pos: SourcePos,
+    position: SourcePos,
     session: &mut LintSession<'_>,
 ) {
     let syntax = ast_ctx.analyzer.syntax();
@@ -18,7 +18,7 @@ pub fn check_function_limits(
     let active_lines = count_active_lines(body_node, ast_ctx.analyzer, ast_ctx.bytes);
     if active_lines > limits.max_function_lines {
         session.emit(
-            pos,
+            position,
             "max-function-lines",
             format!(
                 "Function body has {active_lines} lines (max {})",
@@ -26,13 +26,13 @@ pub fn check_function_limits(
             ),
         );
     }
-    let stmts = count_statements(body_node, syntax);
-    if stmts > limits.max_statements {
+    let statement_count = count_statements(body_node, syntax);
+    if statement_count > limits.max_statements {
         session.emit(
-            pos,
+            position,
             "max-statements",
             format!(
-                "Function has {stmts} statements (max {})",
+                "Function has {statement_count} statements (max {})",
                 limits.max_statements
             ),
         );
@@ -40,7 +40,7 @@ pub fn check_function_limits(
     let complexity = 1 + count_branches(body_node, syntax, ast_ctx.bytes);
     if complexity > limits.max_complexity {
         session.emit(
-            pos,
+            position,
             "max-complexity",
             format!(
                 "Cyclomatic complexity is {complexity} (max {})",
@@ -51,7 +51,7 @@ pub fn check_function_limits(
     let cognitive = compute_cognitive_complexity(body_node, syntax, ast_ctx.bytes);
     if cognitive > limits.max_cognitive_complexity {
         session.emit(
-            pos,
+            position,
             "max-cognitive-complexity",
             format!(
                 "Cognitive complexity is {cognitive} (max {})",
@@ -59,11 +59,11 @@ pub fn check_function_limits(
             ),
         );
     }
-    check_nesting_params_returns(node, ast_ctx, pos, session);
+    check_nesting_params_returns(node, ast_ctx, position, session);
     let max_chain = max_call_chain_depth(body_node, syntax);
     if max_chain > limits.max_chain_depth {
         session.emit(
-            pos,
+            position,
             "max-chain-depth",
             format!(
                 "Call chain depth is {max_chain} (max {})",
@@ -76,7 +76,7 @@ pub fn check_function_limits(
 fn check_nesting_params_returns(
     fn_node: Node<'_>,
     ast_ctx: &AstContext<'_>,
-    pos: SourcePos,
+    position: SourcePos,
     session: &mut LintSession<'_>,
 ) {
     let syntax = ast_ctx.analyzer.syntax();
@@ -85,7 +85,7 @@ fn check_nesting_params_returns(
     let nesting = max_control_nesting(body_node, syntax, 0);
     if nesting > limits.max_nesting {
         session.emit(
-            pos,
+            position,
             "max-nesting",
             format!(
                 "Control flow nesting depth is {nesting} (max {})",
@@ -96,7 +96,7 @@ fn check_nesting_params_returns(
     let params = count_params(fn_node, ast_ctx.analyzer, ast_ctx.bytes);
     if params > limits.max_params {
         session.emit(
-            pos,
+            position,
             "max-params",
             format!(
                 "Function has {params} parameters (max {})",
@@ -107,7 +107,7 @@ fn check_nesting_params_returns(
     let returns = count_returns(body_node, syntax);
     if returns > limits.max_returns {
         session.emit(
-            pos,
+            position,
             "max-returns",
             format!(
                 "Function has {returns} return statements (max {})",
@@ -308,7 +308,7 @@ fn visit_python_if(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>)
             _ => {
                 let is_cond = node
                     .child_by_field_name("condition")
-                    .is_some_and(|cond| cond.id() == child.id());
+                    .is_some_and(|condition| condition.id() == child.id());
                 walk_cognitive(
                     child,
                     if is_cond { nesting } else { nesting + 1 },
@@ -320,14 +320,14 @@ fn visit_python_if(node: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>)
     }
 }
 
-fn visit_else_alternative(alt: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>) {
-    if is_if_node(alt.kind()) {
-        walk_cognitive(alt, nesting, None, walk);
+fn visit_else_alternative(alternative: Node<'_>, nesting: usize, walk: &mut CognitiveWalk<'_>) {
+    if is_if_node(alternative.kind()) {
+        walk_cognitive(alternative, nesting, None, walk);
         return;
     }
-    if alt.kind() == "else_clause" {
-        let mut cursor = alt.walk();
-        let inner_if = alt
+    if alternative.kind() == "else_clause" {
+        let mut cursor = alternative.walk();
+        let inner_if = alternative
             .named_children(&mut cursor)
             .find(|child| !crate::languages::is_comment_kind(child.kind()))
             .filter(|child| is_if_node(child.kind()));
@@ -336,17 +336,17 @@ fn visit_else_alternative(alt: Node<'_>, nesting: usize, walk: &mut CognitiveWal
             return;
         }
         walk.total += 1;
-        walk_children_cognitive(alt, nesting + 1, None, walk);
+        walk_children_cognitive(alternative, nesting + 1, None, walk);
         return;
     }
-    walk_cognitive(alt, nesting + 1, None, walk);
+    walk_cognitive(alternative, nesting + 1, None, walk);
 }
 
 fn is_if_alternative(parent: Node<'_>, child: Node<'_>) -> bool {
     is_if_node(parent.kind())
         && parent
             .child_by_field_name("alternative")
-            .is_some_and(|alt| alt.id() == child.id())
+            .is_some_and(|alternative| alternative.id() == child.id())
 }
 
 fn walk_children_cognitive(
@@ -412,17 +412,21 @@ mod tests {
         let tree = parse_source(analyzer, source).unwrap();
         let root = tree.root_node();
         let fn_node = find_first_fn(root, analyzer.syntax()).unwrap();
-        let cfg = LintConfig::default();
-        let mut session = LintSession::new(&cfg, Path::new("demo.rs"));
+        let config = LintConfig::default();
+        let mut session = LintSession::new(&config, Path::new("demo.rs"));
         let ast_ctx = AstContext {
             analyzer,
             bytes: source.as_bytes(),
             line_offset: 0,
             in_tests: false,
         };
-        let pos = SourcePos { line: 1, column: 1 };
-        check_function_limits(fn_node, &ast_ctx, pos, &mut session);
-        session.diagnostics.into_iter().map(|d| d.rule).collect()
+        let position = SourcePos { line: 1, column: 1 };
+        check_function_limits(fn_node, &ast_ctx, position, &mut session);
+        session
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.rule)
+            .collect()
     }
 
     fn find_first_fn<'a>(node: Node<'a>, syntax: &SyntaxKinds) -> Option<Node<'a>> {

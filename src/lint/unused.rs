@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use tree_sitter::Node;
 
 use crate::languages::is_comment_kind;
-use crate::lint::ref_scan::{collect_pattern_read_nodes, visit_ref_idents};
+use crate::lint::ref_scan::{
+    collect_param_read_nodes, collect_pattern_read_nodes, visit_ref_idents,
+};
 use crate::lint::scope::ScopeTracker;
 use crate::lint::{AstContext, LintSession, SourcePos};
 
@@ -162,11 +164,10 @@ fn walk_param_default_reads(
 ) {
     let mut cursor = params.walk();
     for param in params.named_children(&mut cursor) {
-        let default_expr = param
-            .child_by_field_name("value")
-            .or_else(|| param.child_by_field_name("right"));
-        if let Some(expr) = default_expr {
-            walk_scoped_node(expr, ast_ctx, tracker, session, false);
+        let mut read_nodes = Vec::new();
+        collect_param_read_nodes(param, &mut read_nodes);
+        for read_node in read_nodes {
+            walk_scoped_node(read_node, ast_ctx, tracker, session, false);
         }
     }
 }
@@ -195,7 +196,10 @@ pub fn check_file_unused(root: Node<'_>, ast_ctx: &AstContext<'_>, session: &mut
         return;
     }
 
-    let import_ids: Vec<usize> = imports.iter().map(|imp| imp.import_node_id).collect();
+    let import_ids: Vec<usize> = imports
+        .iter()
+        .map(|import_binding| import_binding.import_node_id)
+        .collect();
     let mut refs_outside_imports = HashSet::new();
     collect_value_refs(root, ast_ctx, &import_ids, &mut refs_outside_imports);
 
@@ -208,7 +212,12 @@ fn collect_applicable_imports(
     ast_ctx: &AstContext<'_>,
     session: &LintSession<'_>,
 ) -> Vec<crate::languages::ImportBinding> {
-    if session.path.file_name().and_then(|s| s.to_str()) == Some("__init__.py") {
+    if session
+        .path
+        .file_name()
+        .and_then(|file_name| file_name.to_str())
+        == Some("__init__.py")
+    {
         return Vec::new();
     }
     ast_ctx
@@ -318,8 +327,8 @@ mod tests {
         source: &str,
     ) -> Vec<String> {
         let tree = parse_source(analyzer, source).unwrap();
-        let cfg = LintConfig::default();
-        let mut session = LintSession::new(&cfg, Path::new(path));
+        let config = LintConfig::default();
+        let mut session = LintSession::new(&config, Path::new(path));
         let ast_ctx = AstContext {
             analyzer,
             bytes: source.as_bytes(),
@@ -328,7 +337,11 @@ mod tests {
         };
         scan_ast_unused(tree.root_node(), &ast_ctx, &mut session);
         check_file_unused(tree.root_node(), &ast_ctx, &mut session);
-        session.diagnostics.into_iter().map(|d| d.rule).collect()
+        session
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.rule)
+            .collect()
     }
 
     fn scan_ast_unused(node: Node<'_>, ast_ctx: &AstContext<'_>, session: &mut LintSession<'_>) {

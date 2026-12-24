@@ -55,8 +55,8 @@ export function main(): void {
         "stdout: {}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let diags: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(diags.as_array().unwrap().is_empty());
+    let diagnostics: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(diagnostics.as_array().unwrap().is_empty());
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -83,8 +83,8 @@ fn honors_explicit_config_excludes_and_returns_exit_code_two_on_errors() {
         .output()
         .unwrap();
     assert!(lint_out.status.success());
-    let arr: serde_json::Value = serde_json::from_slice(&lint_out.stdout).unwrap();
-    assert!(arr.as_array().unwrap().is_empty());
+    let diagnostics: serde_json::Value = serde_json::from_slice(&lint_out.stdout).unwrap();
+    assert!(diagnostics.as_array().unwrap().is_empty());
 
     let missing_out = Command::new(bin_path())
         .args(["lint"])

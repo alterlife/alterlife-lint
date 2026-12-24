@@ -44,8 +44,8 @@ impl ScopeTracker {
     }
 
     pub(super) fn declare(&mut self, site: BindingSite) {
-        let idx = self.frames.len().saturating_sub(1);
-        self.declare_at(idx, site, self.allows_shadowing);
+        let frame_index = self.frames.len().saturating_sub(1);
+        self.declare_at(frame_index, site, self.allows_shadowing);
     }
 
     pub(super) fn declare_in_function(&mut self, site: BindingSite) {

@@ -69,13 +69,13 @@ fn extract_from_stmt(node: Node<'_>, line: usize, sink: &mut IndexSink<'_>) {
         if Some(child.id()) == mod_id {
             continue;
         }
-        let sym = match child.kind() {
+        let symbol = match child.kind() {
             "aliased_import" => field_text(child, "name", sink.bytes),
             "dotted_name" | "identifier" => node_text(child, sink.bytes),
             _ => None,
         };
-        if let Some(sym_name) = sym {
-            sink.push_import(mod_name.clone(), Some(sym_name.to_string()), line);
+        if let Some(symbol_name) = symbol {
+            sink.push_import(mod_name.clone(), Some(symbol_name.to_string()), line);
         }
     }
 }
@@ -107,22 +107,23 @@ class ConfigRecord:
         assert!(sink
             .imports
             .iter()
-            .any(|imp| imp.module == "os" && imp.line == 11));
+            .any(|import_entry| import_entry.module == "os" && import_entry.line == 11));
         assert!(sink
             .imports
             .iter()
-            .any(|imp| imp.module == "sys" && imp.line == 11));
-        assert!(sink
-            .imports
-            .iter()
-            .any(|imp| imp.module == "pathlib" && imp.symbol.as_deref() == Some("PurePath")));
-        assert!(sink
-            .symbols
-            .iter()
-            .any(|sym| sym.name == "verify_item" && sym.kind == "function" && sym.line == 15));
-        assert!(sink
-            .symbols
-            .iter()
-            .any(|sym| sym.name == "ConfigRecord" && sym.kind == "class" && sym.line == 19));
+            .any(|import_entry| import_entry.module == "sys" && import_entry.line == 11));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "pathlib" && import_entry.symbol.as_deref() == Some("PurePath")
+        }));
+        assert!(sink.symbols.iter().any(|symbol_entry| {
+            symbol_entry.name == "verify_item"
+                && symbol_entry.kind == "function"
+                && symbol_entry.line == 15
+        }));
+        assert!(sink.symbols.iter().any(|symbol_entry| {
+            symbol_entry.name == "ConfigRecord"
+                && symbol_entry.kind == "class"
+                && symbol_entry.line == 19
+        }));
     }
 }

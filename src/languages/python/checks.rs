@@ -29,7 +29,7 @@ pub(super) fn is_self_param(param: Node<'_>, bytes: &[u8]) -> bool {
     param
         .utf8_text(bytes)
         .ok()
-        .is_some_and(|txt| txt == "self" || txt == "cls")
+        .is_some_and(|parameter_text| parameter_text == "self" || parameter_text == "cls")
 }
 
 pub(super) fn is_cli_stdio_print(node: Node<'_>, bytes: &[u8]) -> bool {
@@ -49,16 +49,16 @@ pub(super) fn check_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'s
         .named_children(&mut cursor)
         .find(|child| child.kind() == "block")?;
     let mut body_cursor = body.walk();
-    let stmts: Vec<Node<'_>> = body
+    let statements: Vec<Node<'_>> = body
         .named_children(&mut body_cursor)
         .filter(|child| child.kind() != "comment")
         .collect();
-    let only_noop = !stmts.is_empty()
-        && stmts.iter().all(|stmt| {
-            let inner = if stmt.kind() == "expression_statement" {
-                stmt.named_child(0).unwrap_or(*stmt)
+    let only_noop = !statements.is_empty()
+        && statements.iter().all(|statement| {
+            let inner = if statement.kind() == "expression_statement" {
+                statement.named_child(0).unwrap_or(*statement)
             } else {
-                *stmt
+                *statement
             };
             matches!(inner.kind(), "pass_statement" | "ellipsis")
         });

@@ -77,11 +77,11 @@ fn collect_param_bindings(params: Node<'_>, bytes: &[u8], out: &mut Vec<BindingS
     }
 }
 
-fn push_simple_pattern(pat: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let ident = if pat.kind() == "mut_pattern" {
-        pat.named_child(0)
+fn push_simple_pattern(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
+    let ident = if pattern.kind() == "mut_pattern" {
+        pattern.named_child(0)
     } else {
-        Some(pat)
+        Some(pattern)
     };
     let Some(target) = ident.filter(|node| node.kind() == "identifier") else {
         return;
@@ -125,17 +125,19 @@ fn is_private_rust_fn(fn_node: Node<'_>, bytes: &[u8]) -> bool {
     if has_visibility_modifier(fn_node) {
         return false;
     }
-    let mut prev = fn_node.prev_sibling();
-    while let Some(sib) = prev {
-        if sib.kind() != "attribute_item" {
+    let mut previous = fn_node.prev_sibling();
+    while let Some(sibling) = previous {
+        if sibling.kind() != "attribute_item" {
             break;
         }
-        if sib.utf8_text(bytes).is_ok_and(|attr| {
-            attr.contains("test") || attr.contains("bench") || attr.contains("no_mangle")
+        if sibling.utf8_text(bytes).is_ok_and(|attribute| {
+            attribute.contains("test")
+                || attribute.contains("bench")
+                || attribute.contains("no_mangle")
         }) {
             return false;
         }
-        prev = sib.prev_sibling();
+        previous = sibling.prev_sibling();
     }
     true
 }
@@ -171,7 +173,7 @@ pub fn exposed() {}
         assert_eq!(params[0].name, "active");
         let decl_names: Vec<String> = find_lets(fn_node)
             .into_iter()
-            .flat_map(|decl| collect_decl_bindings(decl, bytes))
+            .flat_map(|declaration| collect_decl_bindings(declaration, bytes))
             .map(|site| site.name)
             .collect();
         assert_eq!(decl_names, vec!["local_x"]);
@@ -193,7 +195,7 @@ pub fn exposed() {}
         if node.kind() == "function_item"
             && node
                 .child_by_field_name("name")
-                .and_then(|n| n.utf8_text(bytes).ok())
+                .and_then(|name_node| name_node.utf8_text(bytes).ok())
                 == Some(target)
         {
             return Some(node);
