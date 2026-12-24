@@ -243,3 +243,75 @@ def swallow(fn):
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn checks_nonlocal_defaults_and_destructuring_targets() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-scopes");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("nonlocal.py"),
+        "\
+def make_counter(seed):
+    count = seed
+    def inc(step=count):
+        nonlocal count
+        count = count + step
+        return count
+    return inc
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("default_shadow.py"),
+        "\
+def outer(x_val):
+    def inner(x_val=x_val):
+        return x_val
+    return inner()
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("tuple_dead.py"),
+        "\
+def check_pair():
+    stale = 1
+    stale, kept = 2, 3
+    return kept
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("pair_dead.ts"),
+        "\
+export function readPair(obj: { raw: number }): void {
+  const raw = 2;
+  const { raw: _kept } = obj;
+}
+",
+    )
+    .unwrap();
+
+    let (ok, diags) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    let unused: Vec<(&str, u64)> = diags
+        .iter()
+        .filter(|diag| diag["rule"] == "unused-local")
+        .map(|diag| {
+            let name = diag["path"]
+                .as_str()
+                .and_then(|path| path.rsplit('/').next())
+                .unwrap_or("");
+            (name, diag["line"].as_u64().unwrap_or(0))
+        })
+        .collect();
+    assert_eq!(
+        unused,
+        vec![("pair_dead.ts", 2), ("tuple_dead.py", 2)],
+        "{diags:?}"
+    );
+
+    let _ = fs::remove_dir_all(&work_dir);
+}

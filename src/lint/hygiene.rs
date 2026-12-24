@@ -165,8 +165,10 @@ fn is_rust_cli_entrypoint(path: &std::path::Path) -> bool {
     if parts.ends_with(&["src", "main.rs"]) {
         return true;
     }
-    parts.len() >= 3 && parts[parts.len() - 3..parts.len() - 1] == ["src", "bin"]
-        || (parts.len() == 2 && parts[0] == "examples")
+    let is_example = parts.len() >= 2
+        && parts[parts.len() - 2] == "examples"
+        && !(parts.len() >= 3 && parts[parts.len() - 3] == "src");
+    (parts.len() >= 3 && parts[parts.len() - 3..parts.len() - 1] == ["src", "bin"]) || is_example
 }
 
 fn is_inside_python_main(node: Node<'_>, bytes: &[u8]) -> bool {
@@ -384,6 +386,10 @@ mod tests {
         assert!(is_rust_cli_entrypoint(Path::new("src/bin/tool.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("build.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("examples/demo.rs")));
+        assert!(is_rust_cli_entrypoint(Path::new("/repo/examples/demo.rs")));
+        assert!(is_rust_cli_entrypoint(Path::new(
+            "crates/foo/examples/demo.rs"
+        )));
         assert!(!is_rust_cli_entrypoint(Path::new("src/sub/main.rs")));
         assert!(!is_rust_cli_entrypoint(Path::new("src/examples/lib.rs")));
     }

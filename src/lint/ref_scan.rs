@@ -29,6 +29,37 @@ pub(super) fn visit_ref_idents(
     }
 }
 
+pub(super) fn collect_pattern_read_nodes<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
+    match node.kind() {
+        "subscript" | "subscript_expression" | "attribute" | "member_expression" => {
+            out.push(node);
+        }
+        "assignment_pattern" | "object_assignment_pattern" => {
+            if let Some(default_val) = node.child_by_field_name("right") {
+                out.push(default_val);
+            }
+        }
+        "pair_pattern" => {
+            if let Some(key) = node
+                .child_by_field_name("key")
+                .filter(|child| child.kind() == "computed_property_name")
+            {
+                out.push(key);
+            }
+            if let Some(val) = node.child_by_field_name("value") {
+                collect_pattern_read_nodes(val, out);
+            }
+        }
+        "object_pattern" | "array_pattern" | "pattern_list" | "tuple_pattern" | "list_pattern" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_pattern_read_nodes(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn is_macro_format_string(node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
     ast_ctx.analyzer.has_format_string_refs()
         && node.kind() == "string_literal"

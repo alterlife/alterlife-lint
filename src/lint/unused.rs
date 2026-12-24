@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use tree_sitter::Node;
 
 use crate::languages::is_comment_kind;
-use crate::lint::ref_scan::visit_ref_idents;
+use crate::lint::ref_scan::{collect_pattern_read_nodes, visit_ref_idents};
 use crate::lint::scope::ScopeTracker;
 use crate::lint::{AstContext, LintSession, SourcePos};
 
@@ -54,9 +54,8 @@ pub fn check_unused_locals(
     let mut tracker = ScopeTracker::new(
         ast_ctx.analyzer.allows_same_scope_shadowing(),
         ast_ctx.analyzer.allows_forward_captures(),
-        excluded,
     );
-    tracker.push_frame(true);
+    tracker.push_frame_with_excluded(true, excluded);
     for site in params {
         tracker.declare(site);
     }
@@ -119,10 +118,13 @@ fn visit_nested_fn_scope(
     let Some(body) = fn_node.child_by_field_name("body") else {
         return;
     };
-    tracker.push_frame(false);
     if let Some(params) = fn_node.child_by_field_name("parameters") {
         walk_param_default_reads(params, ast_ctx, tracker, session);
     }
+    let excluded = ast_ctx
+        .analyzer
+        .collect_excluded_local_names(fn_node, ast_ctx.bytes);
+    tracker.push_frame_with_excluded(false, excluded);
     for site in ast_ctx
         .analyzer
         .collect_param_bindings(fn_node, ast_ctx.bytes)
@@ -142,8 +144,13 @@ fn walk_decl_target_reads(
     let target = node
         .child_by_field_name("left")
         .or_else(|| node.child_by_field_name("name"));
-    if let Some(lhs) = target.filter(|child| child.kind() != "identifier") {
-        walk_scoped_node(lhs, ast_ctx, tracker, session, false);
+    let Some(lhs) = target.filter(|child| child.kind() != "identifier") else {
+        return;
+    };
+    let mut read_nodes = Vec::new();
+    collect_pattern_read_nodes(lhs, &mut read_nodes);
+    for read_node in read_nodes {
+        walk_scoped_node(read_node, ast_ctx, tracker, session, false);
     }
 }
 

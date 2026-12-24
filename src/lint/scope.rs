@@ -12,34 +12,34 @@ struct ScopeFrame {
     emit_unused: bool,
     entries: Vec<ScopeEntry>,
     deferred_refs: Vec<String>,
+    excluded: HashSet<String>,
 }
 
 pub(super) struct ScopeTracker {
     frames: Vec<ScopeFrame>,
     allows_shadowing: bool,
     allows_forward_captures: bool,
-    excluded: HashSet<String>,
 }
 
 impl ScopeTracker {
-    pub(super) fn new(
-        allows_shadowing: bool,
-        allows_forward_captures: bool,
-        excluded: Vec<String>,
-    ) -> Self {
+    pub(super) fn new(allows_shadowing: bool, allows_forward_captures: bool) -> Self {
         Self {
             frames: Vec::new(),
             allows_shadowing,
             allows_forward_captures,
-            excluded: excluded.into_iter().collect(),
         }
     }
 
     pub(super) fn push_frame(&mut self, emit_unused: bool) {
+        self.push_frame_with_excluded(emit_unused, Vec::new());
+    }
+
+    pub(super) fn push_frame_with_excluded(&mut self, emit_unused: bool, excluded: Vec<String>) {
         self.frames.push(ScopeFrame {
             emit_unused,
             entries: Vec::new(),
             deferred_refs: Vec::new(),
+            excluded: excluded.into_iter().collect(),
         });
     }
 
@@ -54,12 +54,12 @@ impl ScopeTracker {
     }
 
     fn declare_at(&mut self, frame_idx: usize, site: BindingSite, allow_shadowing: bool) {
-        if self.excluded.contains(&site.name) {
-            return;
-        }
         let Some(frame) = self.frames.get_mut(frame_idx) else {
             return;
         };
+        if frame.excluded.contains(&site.name) {
+            return;
+        }
         if !allow_shadowing
             && frame
                 .entries
