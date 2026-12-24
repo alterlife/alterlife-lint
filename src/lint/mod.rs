@@ -1,7 +1,9 @@
+mod bool_return;
 mod chains;
 pub mod complexity;
 pub mod hygiene;
 pub mod naming;
+mod ref_scan;
 mod scope;
 pub mod text;
 pub mod unused;

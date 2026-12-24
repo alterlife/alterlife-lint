@@ -60,7 +60,10 @@ pub(super) fn is_suppressed_attr(node: Node<'_>, bytes: &[u8]) -> bool {
 }
 
 fn is_allow_attribute(attr: Node<'_>, bytes: &[u8]) -> bool {
-    let Some(name) = attr.named_child(0).and_then(|n| n.utf8_text(bytes).ok()) else {
+    let Some(name) = attr
+        .named_child(0)
+        .and_then(|child| child.utf8_text(bytes).ok())
+    else {
         return false;
     };
     name == "allow" || (name == "cfg_attr" && has_allow_in_cfg_attr(attr, bytes))
@@ -70,17 +73,22 @@ fn has_allow_in_cfg_attr(attr: Node<'_>, bytes: &[u8]) -> bool {
     let Some(args) = attr.child_by_field_name("arguments") else {
         return false;
     };
+    has_allow_in_token_tree(args, bytes)
+}
+
+fn has_allow_in_token_tree(args: Node<'_>, bytes: &[u8]) -> bool {
     let mut cursor = args.walk();
     let children: Vec<Node<'_>> = args.named_children(&mut cursor).collect();
-    let has_token_allow = children.windows(2).any(|pair| {
-        pair[0].kind() == "identifier"
-            && pair[0].utf8_text(bytes).ok() == Some("allow")
-            && pair[1].kind() == "token_tree"
-    });
-    has_token_allow
-        || children.iter().any(|arg| {
-            matches!(arg.kind(), "meta_item" | "attribute") && is_allow_attribute(*arg, bytes)
-        })
+    children.windows(2).any(|pair| {
+        if pair[0].kind() != "identifier" || pair[1].kind() != "token_tree" {
+            return false;
+        }
+        match pair[0].utf8_text(bytes).ok() {
+            Some("allow") => true,
+            Some("cfg_attr") => has_allow_in_token_tree(pair[1], bytes),
+            _ => false,
+        }
+    })
 }
 
 pub(super) fn check_swallowed_error(node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
@@ -251,6 +259,7 @@ mod unit_suite {}
 #[allow(dead_code)]
 #[allow (unused)]
 #[cfg_attr(test, allow(clippy::all))]
+#[cfg_attr(unix, cfg_attr(test, allow(dead_code)))]
 #[disallow(unsafe_code)]
 #[doc = \"example: #[allow(dead_code)]\"]
 #[serde(alias = \"allow(all)\")]
@@ -277,7 +286,7 @@ fn run_checks(raw: &str) {
             let mut cursor = node.walk();
             stack.extend(node.children(&mut cursor));
         }
-        assert_eq!(allows, 3);
+        assert_eq!(allows, 4);
         assert_eq!(swallowed, 1);
         assert_eq!(unwraps, 1);
         assert_eq!(stdio, 2);

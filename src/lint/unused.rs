@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use tree_sitter::Node;
 
 use crate::languages::is_comment_kind;
+use crate::lint::ref_scan::visit_ref_idents;
 use crate::lint::scope::ScopeTracker;
 use crate::lint::{AstContext, LintSession, SourcePos};
 
@@ -49,7 +50,7 @@ pub fn check_unused_locals(
         .collect_param_bindings(fn_node, ast_ctx.bytes);
     let excluded = ast_ctx
         .analyzer
-        .excluded_local_names(fn_node, ast_ctx.bytes);
+        .collect_excluded_local_names(fn_node, ast_ctx.bytes);
     let mut tracker = ScopeTracker::new(
         ast_ctx.analyzer.allows_same_scope_shadowing(),
         ast_ctx.analyzer.allows_forward_captures(),
@@ -82,6 +83,7 @@ fn walk_scoped_node(
         if let Some(alt) = node.child_by_field_name("alternative") {
             walk_scoped_node(alt, ast_ctx, tracker, session, false);
         }
+        walk_decl_target_reads(node, ast_ctx, tracker, session);
         let is_fn_scoped = analyzer.is_function_scoped_decl(node);
         for site in analyzer.collect_decl_bindings(node, ast_ctx.bytes) {
             if is_fn_scoped {
@@ -108,10 +110,19 @@ fn visit_nested_fn_scope(
     tracker: &mut ScopeTracker,
     session: &mut LintSession<'_>,
 ) {
+    if let Some(name_node) = fn_node
+        .child_by_field_name("name")
+        .filter(|child| child.kind() == "computed_property_name")
+    {
+        walk_scoped_node(name_node, ast_ctx, tracker, session, false);
+    }
     let Some(body) = fn_node.child_by_field_name("body") else {
         return;
     };
     tracker.push_frame(false);
+    if let Some(params) = fn_node.child_by_field_name("parameters") {
+        walk_param_default_reads(params, ast_ctx, tracker, session);
+    }
     for site in ast_ctx
         .analyzer
         .collect_param_bindings(fn_node, ast_ctx.bytes)
@@ -120,6 +131,37 @@ fn visit_nested_fn_scope(
     }
     walk_scoped_node(body, ast_ctx, tracker, session, true);
     tracker.pop_frame(ast_ctx.line_offset, session);
+}
+
+fn walk_decl_target_reads(
+    node: Node<'_>,
+    ast_ctx: &AstContext<'_>,
+    tracker: &mut ScopeTracker,
+    session: &mut LintSession<'_>,
+) {
+    let target = node
+        .child_by_field_name("left")
+        .or_else(|| node.child_by_field_name("name"));
+    if let Some(lhs) = target.filter(|child| child.kind() != "identifier") {
+        walk_scoped_node(lhs, ast_ctx, tracker, session, false);
+    }
+}
+
+fn walk_param_default_reads(
+    params: Node<'_>,
+    ast_ctx: &AstContext<'_>,
+    tracker: &mut ScopeTracker,
+    session: &mut LintSession<'_>,
+) {
+    let mut cursor = params.walk();
+    for param in params.named_children(&mut cursor) {
+        let default_expr = param
+            .child_by_field_name("value")
+            .or_else(|| param.child_by_field_name("right"));
+        if let Some(expr) = default_expr {
+            walk_scoped_node(expr, ast_ctx, tracker, session, false);
+        }
+    }
 }
 
 fn walk_scoped_children(
@@ -249,103 +291,6 @@ fn record_node_ref(node: Node<'_>, ast_ctx: &AstContext<'_>, refs: &mut HashSet<
     visit_ref_idents(node, ast_ctx, |name| {
         refs.insert(name.to_string());
     });
-}
-
-fn visit_ref_idents(node: Node<'_>, ast_ctx: &AstContext<'_>, mut on_ref: impl FnMut(&str)) {
-    if is_macro_format_string(node, ast_ctx) {
-        if let Ok(raw) = node.utf8_text(ast_ctx.bytes) {
-            for_each_braced_ident(raw, &mut on_ref);
-        }
-        return;
-    }
-    if !is_ref_node_kind(node.kind()) {
-        return;
-    }
-    let Some(parent) = node.parent() else {
-        return;
-    };
-    if ast_ctx.analyzer.is_binding_identifier(node, parent)
-        || ast_ctx.analyzer.is_non_value_ref(node, parent)
-    {
-        return;
-    }
-    if let Ok(name) = node.utf8_text(ast_ctx.bytes) {
-        on_ref(name);
-    }
-}
-
-fn is_macro_format_string(node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
-    ast_ctx.analyzer.has_format_string_refs()
-        && node.kind() == "string_literal"
-        && is_inside_macro(node)
-}
-
-fn is_ref_node_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "identifier"
-            | "type_identifier"
-            | "shorthand_field_initializer"
-            | "shorthand_property_identifier"
-    )
-}
-
-fn is_inside_macro(mut node: Node<'_>) -> bool {
-    while let Some(parent) = node.parent() {
-        if parent.kind() == "macro_invocation" {
-            return true;
-        }
-        node = parent;
-    }
-    false
-}
-
-fn for_each_braced_ident(raw: &str, on_ref: &mut impl FnMut(&str)) {
-    let bytes = raw.as_bytes();
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] != b'{' {
-            idx += 1;
-            continue;
-        }
-        if bytes.get(idx + 1) == Some(&b'{') {
-            idx += 2;
-            continue;
-        }
-        let Some(end) = find_closing_brace(bytes, idx + 1) else {
-            break;
-        };
-        if let Some(ident) = parse_format_ident(&raw[idx + 1..end]) {
-            on_ref(ident);
-        }
-        idx = end + 1;
-    }
-}
-
-fn find_closing_brace(bytes: &[u8], mut idx: usize) -> Option<usize> {
-    while idx < bytes.len() {
-        if bytes[idx] == b'}' {
-            return Some(idx);
-        }
-        idx += 1;
-    }
-    None
-}
-
-fn parse_format_ident(inner: &str) -> Option<&str> {
-    let base = inner.split(':').next()?.trim();
-    let first = base.chars().next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return None;
-    }
-    if base
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
-        Some(base)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -513,5 +458,53 @@ export function run(use: (n: number) => void): void {
             collect_unused_rules(&TYPESCRIPT, "dead_outer.ts", js_for_dead_outer)
                 .contains(&"unused-local".to_string())
         );
+    }
+
+    #[test]
+    fn resolves_three_level_captures_lhs_reads_defaults_and_nested_var() {
+        let py_three_level = "\
+def outer():
+    dead_outer = 1
+    def mid():
+        dead_outer = 2
+        def deep():
+            return dead_outer
+        return deep()
+    return mid()
+";
+        assert!(collect_unused_rules(&PYTHON, "three.py", py_three_level)
+            .contains(&"unused-local".to_string()));
+
+        let py_lhs_and_default = "\
+def run(mapping, key, entry, fallback):
+    mapping[key] = entry
+    def inner(arg=fallback):
+        return arg
+    return inner()
+";
+        assert!(collect_unused_rules(&PYTHON, "lhs.py", py_lhs_and_default).is_empty());
+
+        let js_nested_var = "\
+export function outer(use: (n: number) => void): void {
+  const shadowed = 1;
+  function inner() {
+    if (true) { var shadowed = 2; }
+    use(shadowed);
+  }
+  inner();
+}
+";
+        assert_eq!(
+            collect_unused_rules(&TYPESCRIPT, "nested_var.ts", js_nested_var),
+            vec!["unused-local"]
+        );
+
+        let js_destruct = "\
+export function run(obj: { picked?: number }, fallback: number): number {
+  const { picked = fallback } = obj;
+  return picked;
+}
+";
+        assert!(collect_unused_rules(&TYPESCRIPT, "destruct.ts", js_destruct).is_empty());
     }
 }

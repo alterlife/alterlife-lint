@@ -86,17 +86,18 @@ pub fn check_terse_patterns(
     pos: SourcePos,
     session: &mut LintSession<'_>,
 ) {
-    let allow_cli_stdio =
-        is_rust_cli_entrypoint(session.path) || is_inside_python_main(node, ast_ctx.bytes);
-    let is_debug = ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes);
-    let is_stdio = !allow_cli_stdio && ast_ctx.analyzer.is_cli_stdio_print(node, ast_ctx.bytes);
-    if !ast_ctx.in_tests && (is_debug || is_stdio) {
-        let msg = if is_stdio {
-            "Stdout/stderr print found outside CLI entrypoint"
-        } else {
-            "Debug print found outside tests"
-        };
-        session.emit(pos, "no-debug-print", msg);
+    if !ast_ctx.in_tests {
+        if ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes) {
+            session.emit(pos, "no-debug-print", "Debug print found outside tests");
+        } else if ast_ctx.analyzer.is_cli_stdio_print(node, ast_ctx.bytes)
+            && !is_allowed_cli_stdio(session.path, node, ast_ctx.bytes)
+        {
+            session.emit(
+                pos,
+                "no-debug-print",
+                "Stdout/stderr print found outside CLI entrypoint",
+            );
+        }
     }
     if is_else_after_return(node, ast_ctx.analyzer) {
         session.emit(
@@ -143,9 +144,19 @@ fn looks_like_commented_code(raw: &str) -> bool {
     inner == "}" || (has_block_tail && inner.contains('('))
 }
 
+fn is_allowed_cli_stdio(path: &std::path::Path, node: Node<'_>, bytes: &[u8]) -> bool {
+    let ext = path.extension().and_then(|ext| ext.to_str());
+    match ext {
+        Some("rs") => is_rust_cli_entrypoint(path),
+        Some("py") => is_inside_python_main(node, bytes),
+        _ => false,
+    }
+}
+
 fn is_rust_cli_entrypoint(path: &std::path::Path) -> bool {
     let parts: Vec<&str> = path
         .components()
+        .filter(|comp| !matches!(comp, std::path::Component::CurDir))
         .filter_map(|comp| comp.as_os_str().to_str())
         .collect();
     if parts == ["main.rs"] || parts.last() == Some(&"build.rs") {
@@ -154,7 +165,8 @@ fn is_rust_cli_entrypoint(path: &std::path::Path) -> bool {
     if parts.ends_with(&["src", "main.rs"]) {
         return true;
     }
-    parts.windows(2).any(|pair| pair == ["src", "bin"]) || parts.contains(&"examples")
+    parts.len() >= 3 && parts[parts.len() - 3..parts.len() - 1] == ["src", "bin"]
+        || (parts.len() == 2 && parts[0] == "examples")
 }
 
 fn is_inside_python_main(node: Node<'_>, bytes: &[u8]) -> bool {
@@ -352,7 +364,7 @@ mod tests {
         let prod_rules: Vec<(&str, usize)> = prod
             .diagnostics
             .iter()
-            .map(|d| (d.rule.as_str(), d.line))
+            .map(|diag| (diag.rule.as_str(), diag.line))
             .collect();
         assert_eq!(
             prod_rules,
@@ -366,11 +378,31 @@ mod tests {
         assert!(!test_sess
             .diagnostics
             .iter()
-            .any(|d| d.rule == "no-suppression"));
+            .any(|diag| diag.rule == "no-suppression"));
+        assert!(is_rust_cli_entrypoint(Path::new("./main.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("src/main.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("src/bin/tool.rs")));
         assert!(is_rust_cli_entrypoint(Path::new("build.rs")));
+        assert!(is_rust_cli_entrypoint(Path::new("examples/demo.rs")));
         assert!(!is_rust_cli_entrypoint(Path::new("src/sub/main.rs")));
+        assert!(!is_rust_cli_entrypoint(Path::new("src/examples/lib.rs")));
+    }
+
+    #[test]
+    fn allows_python_print_in_main_and_flags_helpers() {
+        let cfg = LintConfig::default();
+        let py_main = "def main():\n  print('ok')\ndef helper():\n  print('bad')\n";
+        let main_tree = parse_source(&PYTHON, py_main).unwrap();
+        let mut main_sess = LintSession::new(&cfg, Path::new("cli.py"));
+        let main_ctx = AstContext {
+            analyzer: &PYTHON,
+            bytes: py_main.as_bytes(),
+            line_offset: 0,
+            in_tests: false,
+        };
+        walk_check(main_tree.root_node(), &main_ctx, &mut main_sess);
+        assert_eq!(main_sess.diagnostics.len(), 1);
+        assert_eq!(main_sess.diagnostics[0].rule, "no-debug-print");
     }
 
     #[test]

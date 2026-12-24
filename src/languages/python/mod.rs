@@ -71,8 +71,8 @@ impl Analyzer for Python {
         checks::is_self_param(param, bytes)
     }
 
-    fn is_debug_print(&self, node: Node<'_>, bytes: &[u8]) -> bool {
-        checks::is_debug_print(node, bytes)
+    fn is_cli_stdio_print(&self, node: Node<'_>, bytes: &[u8]) -> bool {
+        checks::is_cli_stdio_print(node, bytes)
     }
 
     fn check_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
@@ -115,7 +115,7 @@ impl Analyzer for Python {
         unused::collect_param_bindings(fn_node, bytes)
     }
 
-    fn excluded_local_names(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<String> {
+    fn collect_excluded_local_names(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<String> {
         unused::collect_excluded_names(fn_node, bytes)
     }
 

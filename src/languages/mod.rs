@@ -204,7 +204,7 @@ pub trait Analyzer: Sync {
         Vec::new()
     }
 
-    fn excluded_local_names(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<String> {
+    fn collect_excluded_local_names(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<String> {
         Vec::new()
     }
 

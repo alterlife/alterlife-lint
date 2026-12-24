@@ -32,7 +32,7 @@ pub(super) fn is_self_param(param: Node<'_>, bytes: &[u8]) -> bool {
         .is_some_and(|txt| txt == "self" || txt == "cls")
 }
 
-pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
+pub(super) fn is_cli_stdio_print(node: Node<'_>, bytes: &[u8]) -> bool {
     node.kind() == "call"
         && node
             .child_by_field_name("function")
@@ -80,7 +80,7 @@ mod tests {
 
     fn scan(node: Node<'_>, bytes: &[u8], out: &mut PyScan) {
         out.self_params += usize::from(is_self_param(node, bytes));
-        out.prints += usize::from(is_debug_print(node, bytes));
+        out.prints += usize::from(is_cli_stdio_print(node, bytes));
         if node.kind() == "identifier"
             && node
                 .parent()

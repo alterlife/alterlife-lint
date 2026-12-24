@@ -49,7 +49,8 @@ impl ScopeTracker {
     }
 
     pub(super) fn declare_in_function(&mut self, site: BindingSite) {
-        self.declare_at(0, site, false);
+        let fn_frame_idx = self.nested_fn_boundary();
+        self.declare_at(fn_frame_idx, site, false);
     }
 
     fn declare_at(&mut self, frame_idx: usize, site: BindingSite, allow_shadowing: bool) {
@@ -101,16 +102,12 @@ impl ScopeTracker {
             return;
         };
         let mut unresolved = Vec::new();
-        if frame.emit_unused {
-            for name in frame.deferred_refs {
-                if let Some(entry_idx) = find_entry_index(&frame.entries, &name) {
-                    frame.entries[entry_idx].used = true;
-                } else {
-                    unresolved.push(name);
-                }
+        for name in frame.deferred_refs {
+            if let Some(entry_idx) = find_entry_index(&frame.entries, &name) {
+                frame.entries[entry_idx].used = true;
+            } else {
+                unresolved.push(name);
             }
-        } else {
-            unresolved = frame.deferred_refs;
         }
         if !unresolved.is_empty() {
             if let Some(parent) = self.frames.last_mut() {

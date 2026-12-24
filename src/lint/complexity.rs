@@ -326,8 +326,13 @@ fn visit_else_alternative(alt: Node<'_>, nesting: usize, walk: &mut CognitiveWal
         return;
     }
     if alt.kind() == "else_clause" {
-        if let Some(inner_if) = alt.named_child(0).filter(|child| is_if_node(child.kind())) {
-            walk_cognitive(inner_if, nesting, None, walk);
+        let mut cursor = alt.walk();
+        let inner_if = alt
+            .named_children(&mut cursor)
+            .find(|child| !crate::languages::is_comment_kind(child.kind()))
+            .filter(|child| is_if_node(child.kind()));
+        if let Some(nested_if) = inner_if {
+            walk_cognitive(nested_if, nesting, None, walk);
             return;
         }
         walk.total += 1;
@@ -449,7 +454,7 @@ mod tests {
 
     #[test]
     fn scores_flat_else_if_and_python_elif_else_without_double_counting() {
-        let rs_flat = "fn pick(a: bool, b: bool) { if a {} else if b {} else {} }\n";
+        let rs_flat = "fn pick(a: bool, b: bool) { if a {} else /* comment */ if b {} else {} }\n";
         let rs_tree = parse_source(&RUST, rs_flat).unwrap();
         let rs_body = find_first_fn(rs_tree.root_node(), RUST.syntax())
             .unwrap()
