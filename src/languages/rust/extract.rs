@@ -40,9 +40,9 @@ fn rust_symbol_kind(node_kind: &str) -> Option<&'static str> {
 }
 
 fn extract_use_decl(node: Node<'_>, sink: &mut IndexSink<'_>) {
-    if let Some(arg) = node.child_by_field_name("argument") {
+    if let Some(argument) = node.child_by_field_name("argument") {
         let line = node.start_position().row + 1 + sink.line_offset;
-        extract_use_tree(arg, sink, "", line);
+        extract_use_tree(argument, sink, "", line);
     }
 }
 
@@ -126,21 +126,21 @@ fn push_scoped_import(full: &str, line: usize, sink: &mut IndexSink<'_>) {
     }
 }
 
-fn push_leaf_segment(seg: &str, prefix: &str, line: usize, sink: &mut IndexSink<'_>) {
-    if seg.is_empty() {
+fn push_leaf_segment(segment: &str, prefix: &str, line: usize, sink: &mut IndexSink<'_>) {
+    if segment.is_empty() {
         return;
     }
-    if seg == "self" {
+    if segment == "self" {
         if !prefix.is_empty() {
             sink.push_import(prefix.to_string(), None, line);
         }
         return;
     }
     if prefix.is_empty() {
-        sink.push_import(seg.to_string(), None, line);
+        sink.push_import(segment.to_string(), None, line);
         return;
     }
-    sink.push_import(prefix.to_string(), Some(seg.to_string()), line);
+    sink.push_import(prefix.to_string(), Some(segment.to_string()), line);
 }
 
 fn join_rust_path(prefix: &str, suffix: &str) -> String {
@@ -175,23 +175,29 @@ pub const LIMIT: usize = 8;
         let mut sink = IndexSink::new(source.as_bytes(), 0);
         extract_ast(tree.root_node(), &mut sink);
 
-        assert!(sink.imports.iter().any(
-            |imp| imp.module == "std::collections" && imp.symbol.as_deref() == Some("HashMap")
-        ));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "std::collections"
+                && import_entry.symbol.as_deref() == Some("HashMap")
+        }));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "std::collections" && import_entry.symbol.is_none()
+        }));
         assert!(sink
             .imports
             .iter()
-            .any(|imp| imp.module == "std::collections" && imp.symbol.is_none()));
+            .any(|import_entry| import_entry.module == "crate::lint"
+                && import_entry.symbol.is_none()));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "anyhow" && import_entry.symbol.as_deref() == Some("Result")
+        }));
         assert!(sink
             .imports
             .iter()
-            .any(|imp| imp.module == "crate::lint" && imp.symbol.is_none()));
-        assert!(sink
+            .any(|import_entry| import_entry.module == "sibling"));
+        assert!(!sink
             .imports
             .iter()
-            .any(|imp| imp.module == "anyhow" && imp.symbol.as_deref() == Some("Result")));
-        assert!(sink.imports.iter().any(|imp| imp.module == "sibling"));
-        assert!(!sink.imports.iter().any(|imp| imp.module == "inner"));
+            .any(|import_entry| import_entry.module == "inner"));
         assert_eq!(sink.symbols.len(), 6);
     }
 }

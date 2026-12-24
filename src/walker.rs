@@ -46,13 +46,13 @@ fn collect_from_root(
         }
         return Ok(());
     }
-    let walker = WalkBuilder::new(path)
+    let mut builder = WalkBuilder::new(path);
+    builder
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
-        .git_exclude(true)
-        .filter_entry(|entry| !is_ignored_dir(entry))
-        .build();
+        .git_exclude(true);
+    let walker = builder.filter_entry(|entry| !is_ignored_dir(entry)).build();
 
     for entry_outcome in walker {
         let entry = entry_outcome.map_err(io::Error::other)?;
@@ -83,38 +83,38 @@ fn is_glob_match(pattern: &str, text: &str) -> bool {
     (0..text_parts.len()).any(|start| is_segments_match(&pat_parts, &text_parts[start..]))
 }
 
-fn is_segments_match(pat: &[&str], text: &[&str]) -> bool {
-    if pat.is_empty() && text.is_empty() {
+fn is_segments_match(pattern: &[&str], text: &[&str]) -> bool {
+    if pattern.is_empty() && text.is_empty() {
         return true;
     }
-    let Some((first_pat, rest_pat)) = pat.split_first() else {
+    let Some((first_pattern, rest_pattern)) = pattern.split_first() else {
         return false;
     };
-    if *first_pat == "**" {
-        return is_segments_match(rest_pat, text)
-            || (!text.is_empty() && is_segments_match(pat, &text[1..]));
+    if *first_pattern == "**" {
+        return is_segments_match(rest_pattern, text)
+            || (!text.is_empty() && is_segments_match(pattern, &text[1..]));
     }
     let Some((first_text, rest_text)) = text.split_first() else {
         return false;
     };
-    is_segment_match(first_pat.as_bytes(), first_text.as_bytes())
-        && is_segments_match(rest_pat, rest_text)
+    is_segment_match(first_pattern.as_bytes(), first_text.as_bytes())
+        && is_segments_match(rest_pattern, rest_text)
 }
 
-fn is_segment_match(pat: &[u8], text: &[u8]) -> bool {
-    let Some((first_pat, rest_pat)) = pat.split_first() else {
+fn is_segment_match(pattern: &[u8], text: &[u8]) -> bool {
+    let Some((first_pattern, rest_pattern)) = pattern.split_first() else {
         return text.is_empty();
     };
-    if *first_pat == b'*' {
-        return is_star_match(rest_pat, pat, text);
+    if *first_pattern == b'*' {
+        return is_star_match(rest_pattern, pattern, text);
     }
     let Some((first_text, rest_text)) = text.split_first() else {
         return false;
     };
-    if *first_pat != b'?' && first_pat != first_text {
+    if *first_pattern != b'?' && first_pattern != first_text {
         return false;
     }
-    is_segment_match(rest_pat, rest_text)
+    is_segment_match(rest_pattern, rest_text)
 }
 
 fn is_star_match(rest_pat: &[u8], full_pat: &[u8], text: &[u8]) -> bool {
@@ -155,8 +155,8 @@ mod tests {
         let files = collect_target_files(&[base.clone(), kept.clone()], &[]).unwrap();
         assert_eq!(files, vec![kept]);
 
-        let err = collect_target_files(&[base.join("missing.rs")], &[]).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        let missing_error = collect_target_files(&[base.join("missing.rs")], &[]).unwrap_err();
+        assert_eq!(missing_error.kind(), io::ErrorKind::NotFound);
 
         let _ = fs::remove_dir_all(&base);
     }

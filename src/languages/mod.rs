@@ -136,6 +136,18 @@ pub trait Analyzer: Sync {
         false
     }
 
+    fn is_cli_stdio_print(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn is_suppressed_attr(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
+        false
+    }
+
+    fn check_swallowed_error(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
+        None
+    }
+
     fn check_safety(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<(&'static str, &'static str)> {
         None
     }
@@ -164,7 +176,35 @@ pub trait Analyzer: Sync {
         false
     }
 
-    fn collect_local_bindings(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+    fn is_scope_boundary(&self, kind: &str) -> bool {
+        self.syntax().is_block(kind) || self.syntax().is_function(kind)
+    }
+
+    fn allows_same_scope_shadowing(&self) -> bool {
+        true
+    }
+
+    fn allows_forward_captures(&self) -> bool {
+        false
+    }
+
+    fn is_function_scoped_decl(&self, _node: Node<'_>) -> bool {
+        false
+    }
+
+    fn decl_value_field(&self, _kind: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn collect_decl_bindings(&self, _node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
+    }
+
+    fn collect_param_bindings(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
+        Vec::new()
+    }
+
+    fn collect_excluded_local_names(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<String> {
         Vec::new()
     }
 
@@ -174,6 +214,10 @@ pub trait Analyzer: Sync {
 
     fn collect_private_functions(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
         Vec::new()
+    }
+
+    fn allowed_test_identifiers(&self) -> &'static [&'static str] {
+        &[]
     }
 }
 
@@ -187,8 +231,8 @@ pub fn analyzer_for(kind: LanguageKind) -> &'static dyn Analyzer {
     }
 }
 
-pub fn kind_for_extension(ext: &str) -> Option<LanguageKind> {
-    match ext {
+pub fn kind_for_extension(extension: &str) -> Option<LanguageKind> {
+    match extension {
         "rs" => Some(LanguageKind::Rust),
         "ts" | "mts" | "cts" => Some(LanguageKind::TypeScript),
         "tsx" => Some(LanguageKind::Tsx),
@@ -200,27 +244,27 @@ pub fn kind_for_extension(ext: &str) -> Option<LanguageKind> {
 
 pub fn path_extension(path: &Path) -> String {
     path.extension()
-        .and_then(|s| s.to_str())
+        .and_then(|os_str| os_str.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default()
 }
 
 pub fn is_supported_code_file(path: &Path) -> bool {
-    let ext = path_extension(path);
-    kind_for_extension(&ext).is_some() || markup::is_markup_extension(&ext)
+    let extension = path_extension(path);
+    kind_for_extension(&extension).is_some() || markup::is_markup_extension(&extension)
 }
 
 pub fn resolve_source_units(path: &Path, source: &str) -> Vec<SourceUnit> {
-    let ext = path_extension(path);
-    if let Some(kind) = kind_for_extension(&ext) {
+    let extension = path_extension(path);
+    if let Some(kind) = kind_for_extension(&extension) {
         return vec![SourceUnit {
             kind,
             code: source.to_string(),
             line_offset: 0,
         }];
     }
-    if markup::is_markup_extension(&ext) {
-        return markup::extract_embedded_units(&ext, source);
+    if markup::is_markup_extension(&extension) {
+        return markup::extract_embedded_units(&extension, source);
     }
     Vec::new()
 }

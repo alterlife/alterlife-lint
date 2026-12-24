@@ -15,21 +15,41 @@ pub(super) fn is_non_value_ref(node: Node<'_>, parent: Node<'_>) -> bool {
         .is_some_and(|target| target.id() == node.id())
 }
 
-pub(super) fn collect_local_bindings(fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+pub(super) fn collect_param_bindings(fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
     let Some(body) = fn_node.child_by_field_name("body") else {
         return Vec::new();
     };
     if is_stub_body(body) {
         return Vec::new();
     }
-    let mut excluded = Vec::new();
-    collect_global_names(body, bytes, &mut excluded);
-
     let mut out = Vec::new();
     if let Some(params) = fn_node.child_by_field_name("parameters") {
         collect_py_params(params, bytes, &mut out);
     }
-    collect_assignments(body, bytes, &excluded, &mut out);
+    out
+}
+
+pub(super) fn collect_excluded_names(fn_node: Node<'_>, bytes: &[u8]) -> Vec<String> {
+    let Some(body) = fn_node.child_by_field_name("body") else {
+        return Vec::new();
+    };
+    let mut excluded = Vec::new();
+    collect_global_names(body, bytes, &mut excluded);
+    excluded
+}
+
+pub(super) fn collect_decl_bindings(node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+    if node.kind() != "assignment" {
+        return Vec::new();
+    }
+    let Some(left) = node
+        .child_by_field_name("left")
+        .filter(|target| target.kind() == "identifier")
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    push_unique_binding(left, bytes, &mut out);
     out
 }
 
@@ -123,50 +143,11 @@ fn py_param_ident(child: Node<'_>) -> Option<Node<'_>> {
     target.filter(|node| node.kind() == "identifier")
 }
 
-fn collect_assignments(
-    node: Node<'_>,
-    bytes: &[u8],
-    excluded: &[String],
-    out: &mut Vec<BindingSite>,
-) {
-    if matches!(node.kind(), "function_definition" | "lambda") {
-        return;
-    }
-    if node.kind() == "assignment" {
-        push_local_assignment(node, bytes, excluded, out);
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_assignments(child, bytes, excluded, out);
-    }
-}
-
-fn push_local_assignment(
-    assign_node: Node<'_>,
-    bytes: &[u8],
-    excluded: &[String],
-    out: &mut Vec<BindingSite>,
-) {
-    let Some(left) = assign_node
-        .child_by_field_name("left")
-        .filter(|n| n.kind() == "identifier")
-    else {
-        return;
-    };
-    let is_global = left
-        .utf8_text(bytes)
-        .ok()
-        .is_some_and(|name| excluded.iter().any(|item| item == name));
-    if !is_global {
-        push_unique_binding(left, bytes, out);
-    }
-}
-
 fn push_unique_binding(node: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
     let Some(site) = make_binding_site(node, bytes) else {
         return;
     };
-    if site.name.starts_with('_') || out.iter().any(|prev| prev.name == site.name) {
+    if site.name.starts_with('_') || out.iter().any(|previous| previous.name == site.name) {
         return;
     }
     out.push(site);
@@ -187,18 +168,18 @@ fn walk_imports(node: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
     }
 }
 
-fn collect_import_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
-    let mut cursor = stmt.walk();
-    for child in stmt.named_children(&mut cursor) {
+fn collect_import_stmt(statement: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
         match child.kind() {
             "aliased_import" => {
                 if let Some(alias) = child.child_by_field_name("alias") {
-                    push_py_import(alias, stmt.id(), bytes, out);
+                    push_py_import(alias, statement.id(), bytes, out);
                 }
             }
             "dotted_name" => {
                 if let Some(root_ident) = child.named_child(0) {
-                    push_py_import(root_ident, stmt.id(), bytes, out);
+                    push_py_import(root_ident, statement.id(), bytes, out);
                 }
             }
             _ => {}
@@ -206,8 +187,8 @@ fn collect_import_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding
     }
 }
 
-fn collect_from_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
-    let mod_node = stmt.child_by_field_name("module_name");
+fn collect_from_stmt(statement: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>) {
+    let mod_node = statement.child_by_field_name("module_name");
     if mod_node
         .and_then(|node| node.utf8_text(bytes).ok())
         .is_some_and(|name| name == "__future__")
@@ -215,9 +196,9 @@ fn collect_from_stmt(stmt: Node<'_>, bytes: &[u8], out: &mut Vec<ImportBinding>)
         return;
     }
     let mod_id = mod_node.map(|node| node.id());
-    let stmt_id = stmt.id();
-    let mut cursor = stmt.walk();
-    for child in stmt.named_children(&mut cursor) {
+    let stmt_id = statement.id();
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
         if Some(child.id()) != mod_id {
             push_from_import_child(child, stmt_id, bytes, out);
         }
@@ -283,7 +264,7 @@ def real_fn(self, count: int, _skip: int):
 
         let imports: Vec<String> = collect_import_bindings(root, bytes)
             .into_iter()
-            .map(|imp| imp.name)
+            .map(|import_binding| import_binding.name)
             .collect();
         assert_eq!(imports, vec!["os", "sys_mod", "Path", "PP"]);
 
@@ -294,13 +275,17 @@ def real_fn(self, count: int, _skip: int):
         let mut cursor = root.walk();
         let func_defs: Vec<Node<'_>> = root
             .children(&mut cursor)
-            .filter(|n| n.kind() == "function_definition")
+            .filter(|node| node.kind() == "function_definition")
             .collect();
-        assert!(collect_local_bindings(func_defs[0], bytes).is_empty());
-        let real_locals: Vec<String> = collect_local_bindings(func_defs[2], bytes)
+        assert!(collect_param_bindings(func_defs[0], bytes).is_empty());
+        let real_params: Vec<String> = collect_param_bindings(func_defs[2], bytes)
             .into_iter()
             .map(|site| site.name)
             .collect();
-        assert_eq!(real_locals, vec!["count", "total"]);
+        assert_eq!(real_params, vec!["count"]);
+        assert_eq!(
+            collect_excluded_names(func_defs[2], bytes),
+            vec!["GLOBAL_CNT"]
+        );
     }
 }

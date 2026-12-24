@@ -110,6 +110,10 @@ impl Analyzer for ScriptAnalyzer {
         checks::is_debug_print(node, bytes)
     }
 
+    fn check_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
+        checks::check_swallowed_error(node, bytes)
+    }
+
     fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
         node.kind() == "if_statement"
     }
@@ -122,8 +126,33 @@ impl Analyzer for ScriptAnalyzer {
         unused::is_non_value_ref(node, parent)
     }
 
-    fn collect_local_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused::collect_local_bindings(fn_node, bytes)
+    fn is_scope_boundary(&self, kind: &str) -> bool {
+        self.syntax().is_block(kind)
+            || self.syntax().is_function(kind)
+            || matches!(kind, "for_statement" | "for_in_statement")
+    }
+
+    fn allows_forward_captures(&self) -> bool {
+        true
+    }
+
+    fn is_function_scoped_decl(&self, node: Node<'_>) -> bool {
+        node.kind() == "variable_declarator"
+            && node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "variable_declaration")
+    }
+
+    fn decl_value_field(&self, kind: &str) -> Option<&'static str> {
+        (kind == "variable_declarator").then_some("value")
+    }
+
+    fn collect_decl_bindings(&self, node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_decl_bindings(node, bytes)
+    }
+
+    fn collect_param_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+        unused::collect_param_bindings(fn_node, bytes)
     }
 
     fn collect_import_bindings(&self, root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {

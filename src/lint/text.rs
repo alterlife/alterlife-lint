@@ -2,9 +2,14 @@ use std::path::Path;
 
 use crate::lint::{LintSession, SourcePos};
 
-pub fn check_text_gates(content: &str, ext: &str, path: &Path, session: &mut LintSession<'_>) {
-    check_ascii(content, ext == "md", session);
-    if path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md") {
+pub fn check_text_gates(
+    content: &str,
+    extension: &str,
+    path: &Path,
+    session: &mut LintSession<'_>,
+) {
+    check_ascii(content, extension == "md", session);
+    if path.file_name().and_then(|file_name| file_name.to_str()) == Some("SKILL.md") {
         check_skill_frontmatter(content, session);
     }
 }
@@ -24,13 +29,13 @@ pub fn check_file_line_limit(content: &str, session: &mut LintSession<'_>) {
     }
 }
 
-fn is_allowed_doc_char(ch: char) -> bool {
-    let cp = ch as u32;
-    if cp <= 127 {
+fn is_allowed_doc_char(character: char) -> bool {
+    let codepoint = character as u32;
+    if codepoint <= 127 {
         return true;
     }
     matches!(
-        cp,
+        codepoint,
         0x2190..=0x21FF
             | 0x2500..=0x257F
             | 0x2580..=0x259F
@@ -44,11 +49,11 @@ fn is_allowed_doc_char(ch: char) -> bool {
 
 fn check_ascii(content: &str, allow_doc_unicode: bool, session: &mut LintSession<'_>) {
     for (line_idx, line) in content.lines().enumerate() {
-        let bad = line.char_indices().find(|&(_, ch)| {
+        let bad = line.char_indices().find(|&(_, character)| {
             if allow_doc_unicode {
-                !is_allowed_doc_char(ch)
+                !is_allowed_doc_char(character)
             } else {
-                !ch.is_ascii()
+                !character.is_ascii()
             }
         });
         if let Some((col_idx, bad_char)) = bad {
@@ -110,8 +115,8 @@ mod tests {
 
     #[test]
     fn enforces_ascii_doc_unicode_and_skill_frontmatter() {
-        let cfg = LintConfig::default();
-        let mut md_session = LintSession::new(&cfg, Path::new("README.md"));
+        let config = LintConfig::default();
+        let mut md_session = LintSession::new(&config, Path::new("README.md"));
         check_text_gates(
             "ok \u{2192} done \u{2500}\u{2014}end",
             "md",
@@ -122,7 +127,7 @@ mod tests {
         assert_eq!(md_session.diagnostics[0].rule, "ascii");
         assert!(md_session.diagnostics[0].message.contains("U+2014"));
 
-        let mut skill_session = LintSession::new(&cfg, Path::new("SKILL.md"));
+        let mut skill_session = LintSession::new(&config, Path::new("SKILL.md"));
         check_text_gates(
             "---\nname: sample\n---\nBody\n",
             "md",
@@ -132,17 +137,25 @@ mod tests {
         assert!(skill_session
             .diagnostics
             .iter()
-            .any(|d| d.rule == "skill-frontmatter" && d.message.contains("description")));
+            .any(|diagnostic| diagnostic.rule == "skill-frontmatter"
+                && diagnostic.message.contains("description")));
     }
 
     #[test]
-    fn warns_only_when_active_lines_exceed_limit() {
-        let mut cfg = LintConfig::default();
-        cfg.limits.max_file_lines = 3;
-        let mut session = LintSession::new(&cfg, Path::new("demo.rs"));
+    fn errors_in_strict_and_warns_in_standard_when_active_lines_exceed_limit() {
+        let mut config = LintConfig::default();
+        config.limits.max_file_lines = 3;
+        let mut session = LintSession::new(&config, Path::new("demo.rs"));
         check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut session);
         assert_eq!(session.diagnostics.len(), 1);
         assert_eq!(session.diagnostics[0].rule, "max-file-lines");
-        assert_eq!(session.diagnostics[0].severity, Severity::Warn);
+        assert_eq!(session.diagnostics[0].severity, Severity::Error);
+
+        config
+            .rules
+            .insert("max-file-lines".to_string(), Severity::Warn);
+        let mut std_session = LintSession::new(&config, Path::new("demo.rs"));
+        check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut std_session);
+        assert_eq!(std_session.diagnostics[0].severity, Severity::Warn);
     }
 }

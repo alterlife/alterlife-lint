@@ -6,16 +6,16 @@ fn bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_alterlife-lint"))
 }
 
-fn lint_json(args: &[&str], target: &Path) -> (bool, Vec<serde_json::Value>) {
-    let mut cmd_args = vec!["lint", "--format", "json"];
-    cmd_args.extend_from_slice(args);
-    let out = Command::new(bin_path())
-        .args(&cmd_args)
+fn lint_json(extra_arguments: &[&str], target: &Path) -> (bool, Vec<serde_json::Value>) {
+    let mut command_arguments = vec!["lint", "--format", "json"];
+    command_arguments.extend_from_slice(extra_arguments);
+    let output = Command::new(bin_path())
+        .args(&command_arguments)
         .arg(target)
         .output()
         .unwrap();
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    (out.status.success(), parsed.as_array().unwrap().clone())
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    (output.status.success(), parsed.as_array().unwrap().clone())
 }
 
 #[test]
@@ -31,11 +31,11 @@ fn enforces_strict_rules_and_emits_text_diagnostics_on_stderr() {
     .unwrap();
     fs::write(
         work_dir.join("bad.ts"),
-        "export function handleData(aa: number, bb: number, cc: number, dd: number, ee: number) {\n  if (aa == true) { return 1; } else { console.log(bb); return 2; }\n}\n",
+        "export function handleData(aa: number, bb: number, cc: number, dd: number, ee: number, ff: number) {\n  if (aa == true) { return 1; } else { console.log(bb); return 2; }\n}\n",
     )
     .unwrap();
 
-    let (ok, diags) = lint_json(&[], &work_dir);
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
     for rule in [
         "gof-pattern-name",
@@ -49,7 +49,9 @@ fn enforces_strict_rules_and_emits_text_diagnostics_on_stderr() {
         "no-debug-print",
     ] {
         assert!(
-            diags.iter().any(|diag| diag["rule"] == rule),
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["rule"] == rule),
             "missing {rule}"
         );
     }
@@ -74,15 +76,15 @@ fn downgrades_quality_rules_to_warn_under_standard_profile() {
     let warn_file = work_dir.join("params.ts");
     fs::write(
         &warn_file,
-        "export function sumFive(aa: number, bb: number, cc: number, dd: number, ee: number): void {}\n",
+        "export function sumSix(aa: number, bb: number, cc: number, dd: number, ee: number, ff: number): void {}\n",
     )
     .unwrap();
 
-    let (ok, diags) = lint_json(&["--profile", "standard"], &warn_file);
+    let (ok, diagnostics) = lint_json(&["--profile", "standard"], &warn_file);
     assert!(ok);
-    assert!(diags
+    assert!(diagnostics
         .iter()
-        .any(|diag| diag["rule"] == "max-params" && diag["severity"] == "warn"));
+        .any(|diagnostic| diagnostic["rule"] == "max-params" && diagnostic["severity"] == "warn"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -105,11 +107,17 @@ pub fn test_issue_123() {
     )
     .unwrap();
 
-    let (ok, diags) = lint_json(&[], &test_file);
+    let (ok, diagnostics) = lint_json(&[], &test_file);
     assert!(!ok);
-    assert!(diags.iter().any(|d| d["rule"] == "ticket-test-name"));
-    assert!(diags.iter().any(|d| d["rule"] == "no-else-after-return"));
-    assert!(!diags.iter().any(|d| d["rule"] == "no-unwrap"));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "ticket-test-name"));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "no-else-after-return"));
+    assert!(!diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "no-unwrap"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -123,10 +131,14 @@ fn checks_markdown_unicode_and_skill_frontmatter() {
     fs::write(work_dir.join("ok.md"), "\u{250c}\u{2500}\u{2192}\u{2518}\n").unwrap();
     fs::write(work_dir.join("SKILL.md"), "---\nname: demo\n---\nBody\n").unwrap();
 
-    let (ok, diags) = lint_json(&[], &work_dir);
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
-    assert!(diags.iter().any(|d| d["rule"] == "skill-frontmatter"));
-    assert!(!diags.iter().any(|d| d["rule"] == "ascii"));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "skill-frontmatter"));
+    assert!(!diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "ascii"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -151,7 +163,7 @@ export function activeFn(unusedParam: number): number {
     )
     .unwrap();
 
-    let (ok, diags) = lint_json(&[], &work_dir);
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
     for rule in [
         "unused-import",
@@ -159,8 +171,263 @@ export function activeFn(unusedParam: number): number {
         "unused-local",
         "unreachable-code",
     ] {
-        assert!(diags.iter().any(|d| d["rule"] == rule), "missing {rule}");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic["rule"] == rule),
+            "missing {rule}"
+        );
     }
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn catches_suppressions_swallowed_errors_narration_and_inferred_bool_names() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-reviewability");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("bad.rs"),
+        "#[allow(dead_code)]\n// Step 1: compute flag\npub fn fetch_ready() -> i32 {\n    let outer = 1;\n    let outer = 2;\n    let parsed = \"1\".parse::<i32>().expect(\"bad\");\n    \"1\".parse::<i32>().ok();\n    println!(\"{parsed}\");\n    outer\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("bad.ts"),
+        "// @ts-ignore\n// changed to batch API\nexport function readFlag(items: string[]) {\n  try { console.warn(items.length); } catch {}\n  return items.length > 0;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("bad.py"),
+        "# noqa: F401\ndef compute_flag(count):\n    return count > 0\ndef swallow(fn):\n    try:\n        return fn()\n    except ValueError:\n        pass\n",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    let has = |file_suffix: &str, rule: &str, line: u64| {
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic["path"]
+                .as_str()
+                .is_some_and(|file_path| file_path.ends_with(file_suffix))
+                && diagnostic["rule"] == rule
+                && diagnostic["line"] == line
+        })
+    };
+    assert!(has("bad.rs", "no-suppression", 1), "{diagnostics:?}");
+    assert!(has("bad.rs", "no-narration-comment", 2), "{diagnostics:?}");
+    assert!(has("bad.rs", "unused-local", 4), "{diagnostics:?}");
+    assert!(has("bad.rs", "no-unwrap", 6), "{diagnostics:?}");
+    assert!(has("bad.rs", "no-swallowed-error", 7), "{diagnostics:?}");
+    assert!(has("bad.rs", "no-debug-print", 8), "{diagnostics:?}");
+    assert!(has("bad.ts", "no-suppression", 1), "{diagnostics:?}");
+    assert!(has("bad.ts", "no-narration-comment", 2), "{diagnostics:?}");
+    assert!(
+        has("bad.ts", "boolean-predicate-name", 3),
+        "{diagnostics:?}"
+    );
+    assert!(has("bad.ts", "no-debug-print", 4), "{diagnostics:?}");
+    assert!(has("bad.ts", "no-swallowed-error", 4), "{diagnostics:?}");
+    assert!(has("bad.py", "no-suppression", 1), "{diagnostics:?}");
+    assert!(
+        has("bad.py", "boolean-predicate-name", 2),
+        "{diagnostics:?}"
+    );
+    assert!(has("bad.py", "no-swallowed-error", 7), "{diagnostics:?}");
+    assert!(
+        !has("bad.py", "boolean-predicate-name", 4),
+        "{diagnostics:?}"
+    );
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn checks_nonlocal_defaults_and_destructuring_targets() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-scopes");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("nonlocal.py"),
+        "\
+def make_counter(seed):
+    count = seed
+    def inc(step=count):
+        nonlocal count
+        count = count + step
+        return count
+    return inc
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("default_shadow.py"),
+        "\
+def outer(x_val):
+    def inner(x_val=x_val):
+        return x_val
+    return inner()
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("tuple_dead.py"),
+        "\
+def check_pair():
+    stale = 1
+    stale, kept = 2, 3
+    return kept
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("pair_dead.ts"),
+        "\
+export function readPair(obj: { raw: number }): void {
+  const raw = 2;
+  const { raw: _kept } = obj;
+}
+",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    let unused: Vec<(&str, u64)> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["rule"] == "unused-local")
+        .map(|diagnostic| {
+            let name = diagnostic["path"]
+                .as_str()
+                .and_then(|path| path.rsplit('/').next())
+                .unwrap_or("");
+            (name, diagnostic["line"].as_u64().unwrap_or(0))
+        })
+        .collect();
+    assert_eq!(
+        unused,
+        vec![("pair_dead.ts", 2), ("tuple_dead.py", 2)],
+        "{diagnostics:?}"
+    );
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn checks_nested_destructuring_and_param_defaults() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-nested-defaults");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("nested.ts"),
+        "\
+export function readNested(items: { pair?: number[] }): number {
+  const fallback = 42;
+  const { pair: [first = fallback] = [] } = items;
+  return first;
+}
+
+export function makeReader(outerFallback: { picked?: number }): () => number {
+  const nestedFallback = 7;
+  function inner({ picked = nestedFallback } = outerFallback): number {
+    return picked;
+  }
+  return inner;
+}
+",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(ok, "{diagnostics:?}");
+    let unused: Vec<&serde_json::Value> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["rule"] == "unused-local")
+        .collect();
+    assert!(unused.is_empty(), "{unused:?}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn checks_rust_pattern_shadowing_and_single_nested_block_diagnostic() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-round5-scopes");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("shadow.rs"),
+        "pub fn sum_mapped(items: &[i32]) -> i32 { let value = 1; items.iter().map(|&value| value).sum() }\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("nested_block.ts"),
+        "export function outer(): void { function inner(flag: boolean): void { if (flag) { const unusedValue = 1; } } inner(true); }\n",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    let shadow_unused = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["rule"] == "unused-local"
+                && diagnostic["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("shadow.rs"))
+        })
+        .count();
+    let nested_unused = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["rule"] == "unused-local"
+                && diagnostic["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("nested_block.ts"))
+        })
+        .count();
+    assert_eq!(shadow_unused, 1, "{diagnostics:?}");
+    assert_eq!(nested_unused, 1, "{diagnostics:?}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn checks_rust_let_condition_and_python_only_tmp_path_exemption() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-round5-naming");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("let_cond.rs"),
+        "pub fn inspect(maybe_item: Option<i32>) -> i32 { if let Some(cond) = maybe_item { return cond; } 0 }\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("tmp_path.ts"),
+        "export function testTemp(): number { const tmp_path = 1; return tmp_path; }\n",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    let cond_flagged = diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "abbreviated-identifier"
+            && diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("'cond'"))
+    });
+    let fixture_name_flagged = diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "transition-identifier"
+            && diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("tmp_path.ts"))
+    });
+    assert!(cond_flagged, "{diagnostics:?}");
+    assert!(fixture_name_flagged, "{diagnostics:?}");
 
     let _ = fs::remove_dir_all(&work_dir);
 }

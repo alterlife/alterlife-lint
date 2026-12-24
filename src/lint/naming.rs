@@ -1,6 +1,7 @@
 use tree_sitter::Node;
 
 use crate::languages::Analyzer;
+use crate::lint::bool_return::has_inferred_boolean_return;
 use crate::lint::{AstContext, LintSession, SourcePos};
 
 const VAGUE_IDENTIFIERS: &[&str] = &[
@@ -8,7 +9,14 @@ const VAGUE_IDENTIFIERS: &[&str] = &[
     "str", "num", "cb", "el", "mgr",
 ];
 
-const ALLOWED_SINGLE_LETTER_IDS: &[&str] = &["a", "b", "x", "y", "z", "m", "p", "u", "_"];
+const ABBREVIATED_IDENTIFIERS: &[&str] = &[
+    "diag", "diags", "cfg", "ctx", "msg", "pos", "src", "err", "opt", "alt", "cons", "stmt",
+    "stmts", "cond", "blk", "cand", "pat", "kw", "ch", "cp", "rel", "mac", "seg", "sym", "imp",
+    "sess", "attr", "comp", "dir", "ext", "cat", "txt", "req", "resp", "env", "cur", "prev",
+    "recv", "expr", "decl", "arg", "args", "cnt", "idx", "buf",
+];
+
+const ALLOWED_SINGLE_LETTER_IDS: &[&str] = &["_"];
 
 const VAGUE_FUNCTION_EXACT: &[&str] = &[
     "handle",
@@ -68,12 +76,12 @@ fn check_test_function_name(
     if !is_ticket_test_name(name) {
         return;
     }
-    let pos = SourcePos {
+    let position = SourcePos {
         line: name_node.start_position().row + 1 + ast_ctx.line_offset,
         column: name_node.start_position().column + 1,
     };
     session.emit(
-        pos,
+        position,
         "ticket-test-name",
         format!("Test function '{name}' references a ticket/issue instead of behavior"),
     );
@@ -97,20 +105,22 @@ fn emit_function_name_warnings(
     let Ok(name) = name_node.utf8_text(ast_ctx.bytes) else {
         return;
     };
-    let pos = SourcePos {
+    let position = SourcePos {
         line: name_node.start_position().row + 1 + ast_ctx.line_offset,
         column: name_node.start_position().column + 1,
     };
     if is_vague_function_name(name) {
         session.emit(
-            pos,
+            position,
             "vague-function-name",
             format!("Function name '{name}' uses generic filler instead of domain action"),
         );
     }
-    if ast_ctx.analyzer.has_boolean_return(node, ast_ctx.bytes) && !is_predicate_name(name) {
+    let is_bool = ast_ctx.analyzer.has_boolean_return(node, ast_ctx.bytes)
+        || has_inferred_boolean_return(node, ast_ctx);
+    if is_bool && !is_predicate_name(name) {
         session.emit(
-            pos,
+            position,
             "boolean-predicate-name",
             format!("Boolean function '{name}' must read as a predicate (is/has/can/should/...)"),
         );
@@ -131,7 +141,7 @@ fn is_vague_function_name(name: &str) -> bool {
     VAGUE_CAMEL_PREFIXES.iter().any(|prefix| {
         clean
             .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_uppercase()))
+            .is_some_and(|rest| rest.starts_with(|character: char| character.is_ascii_uppercase()))
     })
 }
 
@@ -141,7 +151,7 @@ fn is_predicate_name(name: &str) -> bool {
         clean.strip_prefix(prefix).is_some_and(|rest| {
             rest.is_empty()
                 || rest.starts_with('_')
-                || rest.starts_with(|ch: char| ch.is_ascii_uppercase())
+                || rest.starts_with(|character: char| character.is_ascii_uppercase())
         })
     })
 }
@@ -149,7 +159,7 @@ fn is_predicate_name(name: &str) -> bool {
 pub fn check_binding_identifier(
     node: Node<'_>,
     ast_ctx: &AstContext<'_>,
-    pos: SourcePos,
+    position: SourcePos,
     session: &mut LintSession<'_>,
 ) {
     let Ok(name) = node.utf8_text(ast_ctx.bytes) else {
@@ -165,23 +175,24 @@ pub fn check_binding_identifier(
         return;
     }
 
+    if ast_ctx.in_tests && ast_ctx.analyzer.allowed_test_identifiers().contains(&name) {
+        return;
+    }
     if is_transition_name(name) {
         session.emit(
-            pos,
+            position,
             "transition-identifier",
             format!("Identifier '{name}' contains a transition/patch marker"),
         );
     }
     if is_banned_gof_suffix(name) {
         session.emit(
-            pos,
+            position,
             "gof-pattern-name",
             format!("Identifier '{name}' uses banned GoF pattern suffix"),
         );
     }
-    if !ast_ctx.in_tests {
-        check_identifier_hygiene(node, name, ast_ctx, session);
-    }
+    check_identifier_hygiene(node, name, ast_ctx, session);
 }
 
 fn check_identifier_hygiene(
@@ -190,15 +201,22 @@ fn check_identifier_hygiene(
     ast_ctx: &AstContext<'_>,
     session: &mut LintSession<'_>,
 ) {
-    let pos = SourcePos {
+    let position = SourcePos {
         line: node.start_position().row + 1 + ast_ctx.line_offset,
         column: node.start_position().column + 1,
     };
     if VAGUE_IDENTIFIERS.contains(&name) {
         session.emit(
-            pos,
+            position,
             "vague-identifier",
             format!("Vague identifier name '{name}'"),
+        );
+    }
+    if ABBREVIATED_IDENTIFIERS.contains(&name) {
+        session.emit(
+            position,
+            "abbreviated-identifier",
+            format!("Abbreviated identifier '{name}' is unclear out of context; spell out the full word or allowlist a repo convention"),
         );
     }
     if name.len() != 1
@@ -208,7 +226,7 @@ fn check_identifier_hygiene(
         return;
     }
     session.emit(
-        pos,
+        position,
         "single-letter-id",
         format!("Single-letter identifier '{name}'"),
     );
@@ -267,11 +285,11 @@ fn is_ticket_test_name(name: &str) -> bool {
 
 fn has_marker_with_digits(raw: &[u8], lower: &[u8], marker: &[u8]) -> bool {
     let mut offset = 0;
-    while let Some(rel) = lower[offset..]
+    while let Some(relative_index) = lower[offset..]
         .windows(marker.len())
         .position(|window| window == marker)
     {
-        let start = offset + rel;
+        let start = offset + relative_index;
         let boundary = start == 0
             || !raw[start - 1].is_ascii_alphanumeric()
             || raw[start].is_ascii_uppercase();
@@ -285,7 +303,7 @@ fn has_marker_with_digits(raw: &[u8], lower: &[u8], marker: &[u8]) -> bool {
 
 fn starts_with_optional_sep_digit(tail: &[u8]) -> bool {
     match tail.first() {
-        Some(ch) if ch.is_ascii_digit() => true,
+        Some(byte) if byte.is_ascii_digit() => true,
         Some(b'_' | b'-') => tail.get(1).is_some_and(u8::is_ascii_digit),
         _ => false,
     }
@@ -318,5 +336,106 @@ mod tests {
         assert!(is_ticket_test_name("regression_pr_7"));
         assert!(!is_ticket_test_name("debug_42"));
         assert!(!is_ticket_test_name("issue_token"));
+    }
+
+    #[test]
+    fn flags_abbreviations_single_letters_and_rust_closures() {
+        use crate::config::LintConfig;
+        use crate::languages::parse_source;
+        use crate::languages::rust::RUST;
+
+        let config = LintConfig::default();
+        let rs_source = "fn run(items: &[i32]) { let _ = items.iter().map(|diag| diag); let _ = items.iter().map(|a| a); let _ = items.iter().map(|mut c| c); let _ = items.iter().map(|&z| z); let _ = items.iter().map(|ref k| k); let _ = items.iter().map(|typed: A| typed); let _ = [(1, 2)].iter().map(|(x, _)| x); }\n";
+        let rs_tree = parse_source(&RUST, rs_source).unwrap();
+        let mut rs_session = LintSession::new(&config, std::path::Path::new("tests/sample.rs"));
+        let rs_context = AstContext {
+            analyzer: &RUST,
+            bytes: rs_source.as_bytes(),
+            line_offset: 0,
+            in_tests: true,
+        };
+        let mut stack = vec![rs_tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if is_binding_identifier_node(node, &RUST) {
+                let position = SourcePos {
+                    line: node.start_position().row + 1,
+                    column: node.start_position().column + 1,
+                };
+                check_binding_identifier(node, &rs_context, position, &mut rs_session);
+            }
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        let rs_rules: Vec<(&str, String)> = rs_session
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.rule.as_str(), diagnostic.message.clone()))
+            .collect();
+        assert!(
+            rs_rules
+                .iter()
+                .any(|(rule, message)| *rule == "abbreviated-identifier"
+                    && message.contains("'diag'")),
+            "{rs_rules:?}"
+        );
+        for single in ["'a'", "'c'", "'x'", "'z'", "'k'"] {
+            assert!(
+                rs_rules
+                    .iter()
+                    .any(|(rule, message)| *rule == "single-letter-id" && message.contains(single)),
+                "missing {single}: {rs_rules:?}"
+            );
+        }
+        assert!(!rs_rules.iter().any(|(_, message)| message.contains("'A'")));
+    }
+
+    #[test]
+    fn exempts_tmp_path_only_in_tests_and_flags_abbreviations_in_tests() {
+        use crate::config::LintConfig;
+        use crate::languages::parse_source;
+        use crate::languages::python::PYTHON;
+
+        let config = LintConfig::default();
+        let py_source = "def test_case(tmp_path):\n    cfg = tmp_path\n    return cfg\n";
+        let py_tree = parse_source(&PYTHON, py_source).unwrap();
+        let mut py_test_session =
+            LintSession::new(&config, std::path::Path::new("tests/test_case.py"));
+        let mut py_prod_session = LintSession::new(&config, std::path::Path::new("app.py"));
+        let py_test_context = AstContext {
+            analyzer: &PYTHON,
+            bytes: py_source.as_bytes(),
+            line_offset: 0,
+            in_tests: true,
+        };
+        let py_prod_context = AstContext {
+            in_tests: false,
+            ..py_test_context
+        };
+        let mut py_stack = vec![py_tree.root_node()];
+        while let Some(node) = py_stack.pop() {
+            if is_binding_identifier_node(node, &PYTHON) {
+                let position = SourcePos {
+                    line: node.start_position().row + 1,
+                    column: node.start_position().column + 1,
+                };
+                check_binding_identifier(node, &py_test_context, position, &mut py_test_session);
+                check_binding_identifier(node, &py_prod_context, position, &mut py_prod_session);
+            }
+            let mut cursor = node.walk();
+            py_stack.extend(node.children(&mut cursor));
+        }
+        assert!(!py_test_session
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("tmp_path")));
+        assert!(py_test_session
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "abbreviated-identifier"));
+        assert!(py_prod_session
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.rule == "transition-identifier"
+                && diagnostic.message.contains("tmp_path")));
     }
 }

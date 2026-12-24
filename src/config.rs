@@ -38,9 +38,11 @@ pub struct LimitsConfig {
     pub max_function_lines: usize,
     pub max_statements: usize,
     pub max_complexity: usize,
+    pub max_cognitive_complexity: usize,
     pub max_nesting: usize,
     pub max_params: usize,
     pub max_returns: usize,
+    pub max_chain_depth: usize,
     pub max_comment_pct: usize,
 }
 
@@ -48,12 +50,14 @@ impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
             max_file_lines: 500,
-            max_function_lines: 50,
-            max_statements: 20,
-            max_complexity: 7,
+            max_function_lines: 75,
+            max_statements: 30,
+            max_complexity: 10,
+            max_cognitive_complexity: 15,
             max_nesting: 3,
-            max_params: 4,
+            max_params: 5,
             max_returns: 4,
+            max_chain_depth: 5,
             max_comment_pct: 15,
         }
     }
@@ -84,22 +88,30 @@ const CORE_ERROR_RULES: &[&str] = &[
     "section-divider-comment",
     "no-unsafe",
     "no-unwrap",
+    "no-suppression",
     "transition-identifier",
     "gof-pattern-name",
 ];
 
 const STRICT_QUALITY_RULES: &[&str] = &[
+    "max-file-lines",
+    "max-comment-ratio",
     "max-function-lines",
     "max-statements",
     "max-complexity",
+    "max-cognitive-complexity",
     "max-nesting",
     "max-params",
     "max-returns",
+    "max-chain-depth",
     "no-else-after-return",
     "no-redundant-boolean",
     "no-commented-code",
+    "no-narration-comment",
+    "no-swallowed-error",
     "no-debug-print",
     "vague-identifier",
+    "abbreviated-identifier",
     "vague-function-name",
     "boolean-predicate-name",
     "ticket-test-name",
@@ -109,8 +121,6 @@ const STRICT_QUALITY_RULES: &[&str] = &[
     "unused-import",
     "unused-private-fn",
 ];
-
-const ADVISORY_RULES: &[&str] = &["max-file-lines", "max-comment-ratio"];
 
 impl Default for LintConfig {
     fn default() -> Self {
@@ -144,9 +154,6 @@ fn build_default_rules(profile: Profile) -> HashMap<String, Severity> {
     for rule in STRICT_QUALITY_RULES {
         rules.insert((*rule).to_string(), quality_sev);
     }
-    for rule in ADVISORY_RULES {
-        rules.insert((*rule).to_string(), Severity::Warn);
-    }
     rules
 }
 
@@ -179,7 +186,7 @@ impl LintConfig {
 fn apply_toml_file(path: &Path, config: &mut LintConfig) -> io::Result<HashMap<String, Severity>> {
     let raw = fs::read_to_string(path)?;
     let parsed: PartialConfig =
-        toml::from_str(&raw).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        toml::from_str(&raw).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let explicit_rules = parsed.rules.unwrap_or_default();
 
     if let Some(profile) = parsed.profile {
@@ -238,16 +245,16 @@ struct PartialConfig {
 fn find_config_near(roots: &[PathBuf]) -> Option<PathBuf> {
     let mut visited = Vec::new();
     for root in roots {
-        let Some(mut dir) = starting_dir(root) else {
+        let Some(mut directory) = starting_dir(root) else {
             continue;
         };
-        while !visited.contains(&dir) {
-            visited.push(dir.clone());
-            let candidate = dir.join("alterlife-lint.toml");
+        while !visited.contains(&directory) {
+            visited.push(directory.clone());
+            let candidate = directory.join("alterlife-lint.toml");
             if candidate.is_file() {
                 return Some(candidate);
             }
-            if !dir.pop() {
+            if !directory.pop() {
                 break;
             }
         }
@@ -311,8 +318,8 @@ mod tests {
         let bad_cfg = base.join("bad.toml");
         fs::write(&bad_cfg, "profile = [unclosed\n").unwrap();
 
-        let err = LintConfig::load(Some(&bad_cfg), None, &[]).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let load_error = LintConfig::load(Some(&bad_cfg), None, &[]).unwrap_err();
+        assert_eq!(load_error.kind(), io::ErrorKind::InvalidData);
 
         let _ = fs::remove_dir_all(&base);
     }

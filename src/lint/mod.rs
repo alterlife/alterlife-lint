@@ -1,6 +1,10 @@
+mod bool_return;
+mod chains;
 pub mod complexity;
 pub mod hygiene;
 pub mod naming;
+mod ref_scan;
+mod scope;
 pub mod text;
 pub mod unused;
 
@@ -48,7 +52,7 @@ impl LintReport {
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
-            .any(|diag| diag.severity == Severity::Error)
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
     }
 }
 
@@ -67,15 +71,15 @@ impl<'a> LintSession<'a> {
         }
     }
 
-    pub fn emit(&mut self, pos: SourcePos, rule: &str, message: impl Into<String>) {
+    pub fn emit(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
         let severity = self.config.rule_severity(rule);
         if severity == Severity::Off {
             return;
         }
         self.diagnostics.push(Diagnostic {
             path: self.path.to_string_lossy().into_owned(),
-            line: pos.line,
-            column: pos.column,
+            line: position.line,
+            column: position.column,
             rule: rule.to_string(),
             severity,
             message: message.into(),
@@ -110,14 +114,14 @@ fn lint_file(
     config: &LintConfig,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> io::Result<()> {
-    let ext = path_extension(path);
-    if !TEXT_EXTENSIONS.contains(&ext.as_str()) {
+    let extension = path_extension(path);
+    if !TEXT_EXTENSIONS.contains(&extension.as_str()) {
         return Ok(());
     }
 
     let content = fs::read_to_string(path)?;
     let mut session = LintSession::new(config, path);
-    text::check_text_gates(&content, &ext, path, &mut session);
+    text::check_text_gates(&content, &extension, path, &mut session);
     if is_supported_code_file(path) {
         lint_code_units(&content, path, &mut session);
     }
@@ -187,16 +191,16 @@ fn walk_ast(
         line_offset: ast_ctx.line_offset,
         in_tests: ast_ctx.in_tests || ast_ctx.analyzer.is_test_module(node, ast_ctx.bytes),
     };
-    let pos = SourcePos {
+    let position = SourcePos {
         line: node.start_position().row + 1 + scoped_ctx.line_offset,
         column: node.start_position().column + 1,
     };
     if is_comment_kind(node.kind()) {
         *comment_lines += node.end_position().row - node.start_position().row + 1;
-        hygiene::check_comment(node, &scoped_ctx, pos, session);
+        hygiene::check_comment(node, &scoped_ctx, position, session);
         return;
     }
-    inspect_non_comment_node(node, &scoped_ctx, pos, session);
+    inspect_non_comment_node(node, &scoped_ctx, position, session);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         walk_ast(child, &scoped_ctx, session, comment_lines);
@@ -206,32 +210,46 @@ fn walk_ast(
 fn inspect_non_comment_node(
     node: Node<'_>,
     ast_ctx: &AstContext<'_>,
-    pos: SourcePos,
+    position: SourcePos,
     session: &mut LintSession<'_>,
 ) {
     let syntax = ast_ctx.analyzer.syntax();
     if !ast_ctx.in_tests {
-        if let Some((rule, msg)) = ast_ctx.analyzer.check_safety(node, ast_ctx.bytes) {
-            session.emit(pos, rule, msg);
+        if let Some((rule, message)) = ast_ctx.analyzer.check_safety(node, ast_ctx.bytes) {
+            session.emit(position, rule, message);
+        }
+        if ast_ctx.analyzer.is_suppressed_attr(node, ast_ctx.bytes) {
+            session.emit(
+                position,
+                "no-suppression",
+                "Lint suppression attribute is disallowed outside tests",
+            );
+        }
+        if let Some(message) = ast_ctx.analyzer.check_swallowed_error(node, ast_ctx.bytes) {
+            session.emit(position, "no-swallowed-error", message);
         }
     }
-    hygiene::check_terse_patterns(node, ast_ctx, pos, session);
+    hygiene::check_terse_patterns(node, ast_ctx, position, session);
     if syntax.is_block(node.kind()) {
         unused::check_unreachable_in_block(node, ast_ctx, session);
     }
     if syntax.is_function(node.kind()) {
-        complexity::check_function_limits(node, ast_ctx, pos, session);
+        complexity::check_function_limits(node, ast_ctx, position, session);
         naming::check_function_name(node, ast_ctx, session);
         unused::check_unused_locals(node, ast_ctx, session);
     }
     if naming::is_binding_identifier_node(node, ast_ctx.analyzer) {
-        naming::check_binding_identifier(node, ast_ctx, pos, session);
+        naming::check_binding_identifier(node, ast_ctx, position, session);
     }
 }
 
 fn is_test_path(path: &Path) -> bool {
-    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    path.components().any(|comp| comp.as_os_str() == "tests")
+    let file_name = path
+        .file_name()
+        .and_then(|os_str| os_str.to_str())
+        .unwrap_or("");
+    path.components()
+        .any(|component| component.as_os_str() == "tests")
         || file_name == "tests.rs"
         || file_name.ends_with("_test.rs")
         || file_name.ends_with("_test.py")

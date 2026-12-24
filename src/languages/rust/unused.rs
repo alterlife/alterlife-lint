@@ -25,15 +25,22 @@ pub(super) fn is_non_value_ref(node: Node<'_>, parent: Node<'_>) -> bool {
             .is_some_and(|target| target.id() == node.id())
 }
 
-pub(super) fn collect_local_bindings(fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-    let Some(body) = fn_node.child_by_field_name("body") else {
-        return Vec::new();
-    };
+pub(super) fn collect_fn_param_bindings(fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
     let mut out = Vec::new();
     if let Some(params) = fn_node.child_by_field_name("parameters") {
         collect_param_bindings(params, bytes, &mut out);
     }
-    collect_let_bindings(body, bytes, &mut out);
+    out
+}
+
+pub(super) fn collect_decl_bindings(node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
+    if node.kind() != "let_declaration" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(pattern) = node.child_by_field_name("pattern") {
+        push_pattern_bindings(pattern, bytes, &mut out);
+    }
     out
 }
 
@@ -41,6 +48,16 @@ pub(super) fn collect_private_functions(root: Node<'_>, bytes: &[u8]) -> Vec<Bin
     let mut out = Vec::new();
     collect_module_fns(root, bytes, &mut out);
     out
+}
+
+fn has_visibility_modifier(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "visibility_modifier" {
+            return true;
+        }
+    }
+    false
 }
 
 fn collect_param_bindings(params: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
@@ -54,39 +71,45 @@ fn collect_param_bindings(params: Node<'_>, bytes: &[u8], out: &mut Vec<BindingS
         } else {
             Some(child)
         };
-        if let Some(pat) = pattern {
-            push_simple_pattern(pat, bytes, out);
+        if let Some(pattern_node) = pattern {
+            push_pattern_bindings(pattern_node, bytes, out);
         }
     }
 }
 
-fn collect_let_bindings(node: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    if matches!(node.kind(), "function_item" | "closure_expression") {
-        return;
-    }
-    if node.kind() == "let_declaration" {
-        if let Some(pat) = node.child_by_field_name("pattern") {
-            push_simple_pattern(pat, bytes, out);
+fn push_pattern_bindings(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
+    match pattern.kind() {
+        "identifier" => push_identifier_binding(pattern, bytes, out),
+        "mut_pattern" | "tuple_pattern" | "reference_pattern" | "ref_pattern" => {
+            push_nested_pattern_bindings(pattern, None, bytes, out);
         }
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_let_bindings(child, bytes, out);
+        "tuple_struct_pattern" => {
+            let type_id = pattern.child_by_field_name("type").map(|node| node.id());
+            push_nested_pattern_bindings(pattern, type_id, bytes, out);
+        }
+        _ => {}
     }
 }
 
-fn push_simple_pattern(pat: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let ident = if pat.kind() == "mut_pattern" {
-        pat.named_child(0)
-    } else {
-        Some(pat)
-    };
-    let Some(target) = ident.filter(|node| node.kind() == "identifier") else {
+fn push_identifier_binding(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
+    let Some(site) = make_binding_site(pattern, bytes) else {
         return;
     };
-    if let Some(site) = make_binding_site(target, bytes) {
-        if !site.name.starts_with('_') {
-            out.push(site);
+    if !site.name.starts_with('_') {
+        out.push(site);
+    }
+}
+
+fn push_nested_pattern_bindings(
+    pattern: Node<'_>,
+    skip_id: Option<usize>,
+    bytes: &[u8],
+    out: &mut Vec<BindingSite>,
+) {
+    let mut cursor = pattern.walk();
+    for child in pattern.named_children(&mut cursor) {
+        if child.kind() != "mutable_specifier" && Some(child.id()) != skip_id {
+            push_pattern_bindings(child, bytes, out);
         }
     }
 }
@@ -120,24 +143,22 @@ fn inspect_module_child(child: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite
 }
 
 fn is_private_rust_fn(fn_node: Node<'_>, bytes: &[u8]) -> bool {
-    let mut cursor = fn_node.walk();
-    if fn_node
-        .children(&mut cursor)
-        .any(|child| child.kind() == "visibility_modifier")
-    {
+    if has_visibility_modifier(fn_node) {
         return false;
     }
-    let mut prev = fn_node.prev_sibling();
-    while let Some(sib) = prev {
-        if sib.kind() != "attribute_item" {
+    let mut previous = fn_node.prev_sibling();
+    while let Some(sibling) = previous {
+        if sibling.kind() != "attribute_item" {
             break;
         }
-        if sib.utf8_text(bytes).is_ok_and(|attr| {
-            attr.contains("test") || attr.contains("bench") || attr.contains("no_mangle")
+        if sibling.utf8_text(bytes).is_ok_and(|attribute| {
+            attribute.contains("test")
+                || attribute.contains("bench")
+                || attribute.contains("no_mangle")
         }) {
             return false;
         }
-        prev = sib.prev_sibling();
+        previous = sibling.prev_sibling();
     }
     true
 }
@@ -169,16 +190,33 @@ pub fn exposed() {}
         assert_eq!(names, vec!["dead_helper"]);
 
         let fn_node = find_fn(root, "step", bytes).unwrap();
-        let locals = collect_local_bindings(fn_node, bytes);
-        let local_names: Vec<&str> = locals.iter().map(|site| site.name.as_str()).collect();
-        assert_eq!(local_names, vec!["active", "local_x"]);
+        let params = collect_fn_param_bindings(fn_node, bytes);
+        assert_eq!(params[0].name, "active");
+        let decl_names: Vec<String> = find_lets(fn_node)
+            .into_iter()
+            .flat_map(|declaration| collect_decl_bindings(declaration, bytes))
+            .map(|site| site.name)
+            .collect();
+        assert_eq!(decl_names, vec!["local_x"]);
+    }
+
+    fn find_lets<'a>(node: Node<'a>) -> Vec<Node<'a>> {
+        let mut out = Vec::new();
+        if node.kind() == "let_declaration" {
+            out.push(node);
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            out.extend(find_lets(child));
+        }
+        out
     }
 
     fn find_fn<'a>(node: Node<'a>, target: &str, bytes: &[u8]) -> Option<Node<'a>> {
         if node.kind() == "function_item"
             && node
                 .child_by_field_name("name")
-                .and_then(|n| n.utf8_text(bytes).ok())
+                .and_then(|name_node| name_node.utf8_text(bytes).ok())
                 == Some(target)
         {
             return Some(node);
