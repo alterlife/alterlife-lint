@@ -1,5 +1,6 @@
 pub mod code_presets;
 pub mod custom_rules;
+pub mod settings;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -10,7 +11,7 @@ use clap::ValueEnum;
 use globset::GlobSet;
 use serde::{Deserialize, Serialize};
 
-use crate::file_discovery::{compile_glob_set, matches_glob_set_in_base};
+use crate::file_discovery::{compile_glob_set, normalize_match_key};
 use crate::parsers::{parser_kind_from_name, ParserKind};
 
 use code_presets::{
@@ -18,6 +19,8 @@ use code_presets::{
     DEFAULT_TEXT_EXTENSIONS,
 };
 use custom_rules::{compile_custom_rules, CompiledCustomRule, CustomRuleSpec};
+use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig};
+pub use settings::{LimitsConfig, NamingConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -45,45 +48,6 @@ impl Severity {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LimitsConfig {
-    pub max_file_lines: usize,
-    pub max_function_lines: usize,
-    pub max_statements: usize,
-    pub max_complexity: usize,
-    pub max_cognitive_complexity: usize,
-    pub max_nesting: usize,
-    pub max_params: usize,
-    pub max_returns: usize,
-    pub max_chain_depth: usize,
-    pub max_comment_pct: usize,
-}
-
-impl Default for LimitsConfig {
-    fn default() -> Self {
-        Self {
-            max_file_lines: 500,
-            max_function_lines: 75,
-            max_statements: 30,
-            max_complexity: 10,
-            max_cognitive_complexity: 15,
-            max_nesting: 3,
-            max_params: 5,
-            max_returns: 4,
-            max_chain_depth: 5,
-            max_comment_pct: 15,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct NamingConfig {
-    pub allow_identifiers: Vec<String>,
-    pub allow_functions: Vec<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigBlockSpec {
     #[serde(default)]
@@ -106,16 +70,34 @@ pub struct CompiledConfigBlock {
 }
 
 #[derive(Debug, Clone)]
+pub struct ResolvedFileConfig {
+    rules: HashMap<String, Severity>,
+    pub allow_doc_unicode: bool,
+    pub in_tests: bool,
+    pub check_max_file_lines: bool,
+    pub parser_override: Option<ParserKind>,
+    pub should_lint_builtin: bool,
+    pub match_key: String,
+}
+
+impl ResolvedFileConfig {
+    pub fn severity(&self, rule_id: &str) -> Severity {
+        self.rules.get(rule_id).copied().unwrap_or(Severity::Off)
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct LintConfig {
     pub profile: Profile,
     pub base_dir: Option<PathBuf>,
     pub excludes: GlobSet,
     pub rules: HashMap<String, Severity>,
+    explicit_rule_ids: HashSet<String>,
     pub limits: LimitsConfig,
     pub naming: NamingConfig,
-    pub config_blocks: Vec<CompiledConfigBlock>,
+    preset_blocks: Vec<CompiledConfigBlock>,
+    user_config_blocks: Vec<CompiledConfigBlock>,
     pub custom_rules: Vec<CompiledCustomRule>,
-    pub has_explicit_config: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,7 +107,7 @@ struct RawConfig {
     profile: Option<Profile>,
     ignores: Option<Vec<String>>,
     rules: Option<HashMap<String, Severity>>,
-    limits: Option<LimitsConfig>,
+    limits: Option<PartialLimitsConfig>,
     naming: Option<NamingConfig>,
     #[serde(default)]
     config: Vec<ConfigBlockSpec>,
@@ -133,27 +115,157 @@ struct RawConfig {
     custom_rules: Vec<CustomRuleSpec>,
 }
 
+#[cfg(test)]
 impl Default for LintConfig {
     fn default() -> Self {
-        let excludes = compile_glob_set(&[]).unwrap_or_else(|_| GlobSet::empty());
-        Self {
+        match Self::try_default() {
+            Ok(config) => config,
+            Err(error) => panic!("Default LintConfig failed to compile presets: {error}"),
+        }
+    }
+}
+
+impl LintConfig {
+    pub fn try_default() -> io::Result<Self> {
+        Ok(Self {
             profile: Profile::Strict,
             base_dir: None,
-            excludes,
+            excludes: GlobSet::empty(),
             rules: default_rules_for_profile(Profile::Strict),
+            explicit_rule_ids: HashSet::new(),
             limits: LimitsConfig::default(),
             naming: NamingConfig {
                 allow_identifiers: Vec::new(),
                 allow_functions: vec!["main".to_string()],
             },
-            config_blocks: compile_default_blocks(),
+            preset_blocks: compile_default_blocks()?,
+            user_config_blocks: Vec::new(),
             custom_rules: Vec::new(),
-            has_explicit_config: false,
+        })
+    }
+
+    pub fn load(
+        explicit_path: Option<&Path>,
+        cli_profile: Option<Profile>,
+        roots: &[PathBuf],
+    ) -> io::Result<Self> {
+        let candidate = match explicit_path {
+            Some(path) => Some(path.to_path_buf()),
+            None => find_config_near(roots),
+        };
+        let mut config = Self::try_default()?;
+        let mut explicit_rules = HashMap::new();
+        if let Some(path) = candidate {
+            let (ignores, custom_specs, root_base_dir) = {
+                let mut loader = ConfigLoader::new(&mut config);
+                loader.apply_file(&path)?;
+                explicit_rules = loader.explicit_rules;
+                (loader.ignores, loader.custom_specs, loader.root_base_dir)
+            };
+            config.base_dir = root_base_dir;
+            config.excludes = compile_glob_set(&ignores)?;
+            config.custom_rules = compile_custom_rules(custom_specs)?;
+        }
+        if let Some(profile) = cli_profile {
+            apply_profile_defaults(&mut config, profile, &explicit_rules);
+        }
+        config.explicit_rule_ids = explicit_rules.into_keys().collect();
+        Ok(config)
+    }
+
+    pub fn resolve_for_path(&self, path: &Path, extension: &str) -> ResolvedFileConfig {
+        let match_key = normalize_match_key(path, self.base_dir.as_deref());
+        let mut state = BlockEvalState {
+            rules: self.rules.clone(),
+            allow_doc_unicode: false,
+            in_tests: false,
+            code_file_lines: false,
+            parser_override: None,
+            matched_any: false,
+        };
+        apply_matching_blocks(&self.preset_blocks, &match_key, &mut state);
+        for rule_id in &self.explicit_rule_ids {
+            if let Some(severity) = self.rules.get(rule_id) {
+                state.rules.insert(rule_id.clone(), *severity);
+            }
+        }
+        state.matched_any = false;
+        apply_matching_blocks(&self.user_config_blocks, &match_key, &mut state);
+        let should_lint_builtin = DEFAULT_TEXT_EXTENSIONS.contains(&extension)
+            || state.parser_override.is_some()
+            || state.matched_any;
+        let check_max_file_lines =
+            !state.in_tests && (state.code_file_lines || state.parser_override.is_some());
+        ResolvedFileConfig {
+            rules: state.rules,
+            allow_doc_unicode: state.allow_doc_unicode,
+            in_tests: state.in_tests,
+            check_max_file_lines,
+            parser_override: state.parser_override,
+            should_lint_builtin,
+            match_key,
+        }
+    }
+
+    pub fn has_matching_custom_rule(&self, match_key: &str) -> bool {
+        self.custom_rules
+            .iter()
+            .any(|rule| rule.severity != Severity::Off && rule.matches_key(match_key))
+    }
+
+    pub fn effective_severity(&self, path: &Path, rule_id: &str) -> Severity {
+        self.resolve_for_path(path, "").severity(rule_id)
+    }
+}
+
+struct BlockEvalState {
+    rules: HashMap<String, Severity>,
+    allow_doc_unicode: bool,
+    in_tests: bool,
+    code_file_lines: bool,
+    parser_override: Option<ParserKind>,
+    matched_any: bool,
+}
+
+fn apply_matching_blocks(
+    blocks: &[CompiledConfigBlock],
+    match_key: &str,
+    state: &mut BlockEvalState,
+) {
+    for block in blocks {
+        if !matches_block_key(block, match_key) {
+            continue;
+        }
+        state.matched_any = true;
+        state.rules.extend(
+            block
+                .rules
+                .iter()
+                .map(|(rule_id, severity)| (rule_id.clone(), *severity)),
+        );
+        if let Some(flag) = block.allow_doc_unicode {
+            state.allow_doc_unicode = flag;
+        }
+        if let Some(flag) = block.test_scope {
+            state.in_tests = flag;
+        }
+        if let Some(flag) = block.check_max_file_lines {
+            state.code_file_lines = flag;
+        }
+        if block.parser.is_some() {
+            state.parser_override = block.parser;
         }
     }
 }
 
-fn compile_default_blocks() -> Vec<CompiledConfigBlock> {
+fn matches_block_key(block: &CompiledConfigBlock, match_key: &str) -> bool {
+    match &block.files {
+        Some(glob_set) => glob_set.is_match(match_key),
+        None => true,
+    }
+}
+
+fn compile_default_blocks() -> io::Result<Vec<CompiledConfigBlock>> {
     let mut blocks = Vec::new();
     for preset_block in default_preset_blocks() {
         let patterns: Vec<String> = preset_block
@@ -161,7 +273,7 @@ fn compile_default_blocks() -> Vec<CompiledConfigBlock> {
             .iter()
             .map(|glob| (*glob).to_string())
             .collect();
-        let files = compile_glob_set(&patterns).ok();
+        let files = Some(compile_glob_set(&patterns)?);
         let rules = preset_block
             .rules
             .into_iter()
@@ -176,127 +288,7 @@ fn compile_default_blocks() -> Vec<CompiledConfigBlock> {
             check_max_file_lines: preset_block.check_max_file_lines,
         });
     }
-    blocks
-}
-
-impl LintConfig {
-    pub fn load(
-        explicit_path: Option<&Path>,
-        cli_profile: Option<Profile>,
-        roots: &[PathBuf],
-    ) -> io::Result<Self> {
-        let candidate = match explicit_path {
-            Some(path) => Some(path.to_path_buf()),
-            None => find_config_near(roots),
-        };
-        let mut config = Self::default();
-        let mut explicit_rules = HashMap::new();
-        if let Some(path) = candidate {
-            let (ignores, custom_specs) = {
-                let mut loader = ConfigLoader::new(&mut config);
-                loader.apply_file(&path)?;
-                explicit_rules = loader.explicit_rules;
-                (loader.ignores, loader.custom_specs)
-            };
-            config.base_dir = fs::canonicalize(&path)
-                .ok()
-                .and_then(|resolved| resolved.parent().map(Path::to_path_buf));
-            config.excludes = compile_glob_set(&ignores)?;
-            config.custom_rules = compile_custom_rules(custom_specs)?;
-            config.has_explicit_config = true;
-        }
-        if let Some(profile) = cli_profile {
-            apply_profile_defaults(&mut config, profile, &explicit_rules);
-        }
-        Ok(config)
-    }
-
-    pub fn should_lint_text_path(&self, path: &Path, extension: &str) -> bool {
-        if DEFAULT_TEXT_EXTENSIONS.contains(&extension) {
-            return true;
-        }
-        self.has_explicit_config
-            && (self.parser_override(path).is_some()
-                || self
-                    .custom_rules
-                    .iter()
-                    .any(|rule| rule.matches_path(path, self.base_dir.as_deref())))
-    }
-
-    pub fn rule_severity(&self, rule_id: &str) -> Severity {
-        self.rules.get(rule_id).copied().unwrap_or(Severity::Off)
-    }
-
-    pub fn effective_severity(&self, path: &Path, rule_id: &str) -> Severity {
-        let mut severity = self.rule_severity(rule_id);
-        for block in &self.config_blocks {
-            if matches_config_block_path(block, path, self.base_dir.as_deref()) {
-                if let Some(override_severity) = block.rules.get(rule_id) {
-                    severity = *override_severity;
-                }
-            }
-        }
-        severity
-    }
-
-    pub fn allows_doc_unicode(&self, path: &Path) -> bool {
-        let mut allowed = false;
-        for block in &self.config_blocks {
-            if matches_config_block_path(block, path, self.base_dir.as_deref()) {
-                if let Some(flag) = block.allow_doc_unicode {
-                    allowed = flag;
-                }
-            }
-        }
-        allowed
-    }
-
-    pub fn is_test_path(&self, path: &Path) -> bool {
-        let mut in_tests = false;
-        for block in &self.config_blocks {
-            if matches_config_block_path(block, path, self.base_dir.as_deref()) {
-                if let Some(flag) = block.test_scope {
-                    in_tests = flag;
-                }
-            }
-        }
-        in_tests
-    }
-
-    pub fn should_check_max_file_lines(&self, path: &Path) -> bool {
-        let mut enabled = false;
-        for block in &self.config_blocks {
-            if matches_config_block_path(block, path, self.base_dir.as_deref()) {
-                if let Some(flag) = block.check_max_file_lines {
-                    enabled = flag;
-                }
-            }
-        }
-        enabled
-    }
-
-    pub fn parser_override(&self, path: &Path) -> Option<ParserKind> {
-        let mut selected = None;
-        for block in &self.config_blocks {
-            if matches_config_block_path(block, path, self.base_dir.as_deref())
-                && block.parser.is_some()
-            {
-                selected = block.parser;
-            }
-        }
-        selected
-    }
-}
-
-fn matches_config_block_path(
-    block: &CompiledConfigBlock,
-    path: &Path,
-    base_dir: Option<&Path>,
-) -> bool {
-    match &block.files {
-        Some(glob_set) => matches_glob_set_in_base(glob_set, path, base_dir),
-        None => true,
-    }
+    Ok(blocks)
 }
 
 struct ConfigLoader<'a> {
@@ -304,7 +296,9 @@ struct ConfigLoader<'a> {
     explicit_rules: HashMap<String, Severity>,
     ignores: Vec<String>,
     custom_specs: Vec<CustomRuleSpec>,
-    visited: HashSet<PathBuf>,
+    active_stack: HashSet<PathBuf>,
+    loaded_files: HashSet<PathBuf>,
+    root_base_dir: Option<PathBuf>,
 }
 
 impl<'a> ConfigLoader<'a> {
@@ -314,27 +308,44 @@ impl<'a> ConfigLoader<'a> {
             explicit_rules: HashMap::new(),
             ignores: Vec::new(),
             custom_specs: Vec::new(),
-            visited: HashSet::new(),
+            active_stack: HashSet::new(),
+            loaded_files: HashSet::new(),
+            root_base_dir: None,
         }
     }
 
     fn apply_file(&mut self, path: &Path) -> io::Result<()> {
         let canonical = fs::canonicalize(path)?;
-        if !self.visited.insert(canonical.clone()) {
+        if self.loaded_files.contains(&canonical) {
+            return Ok(());
+        }
+        if !self.active_stack.insert(canonical.clone()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("Circular config extends detected at {}", path.display()),
             ));
         }
-        let raw = fs::read_to_string(&canonical)?;
+        if self.root_base_dir.is_none() {
+            self.root_base_dir = canonical.parent().map(Path::to_path_buf);
+        }
+        let outcome = self.load_and_apply(&canonical, path);
+        self.active_stack.remove(&canonical);
+        if outcome.is_ok() {
+            self.loaded_files.insert(canonical);
+        }
+        outcome
+    }
+
+    fn load_and_apply(&mut self, canonical: &Path, display_path: &Path) -> io::Result<()> {
+        let raw = fs::read_to_string(canonical)?;
         let parsed: RawConfig = toml::from_str(&raw).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Invalid config {}: {error}", path.display()),
+                format!("Invalid config {}: {error}", display_path.display()),
             )
         })?;
         if let Some(ref extends_list) = parsed.extends {
-            self.apply_extends(extends_list, &canonical)?;
+            self.apply_extends(extends_list, canonical)?;
         }
         self.apply_parsed(parsed)
     }
@@ -344,6 +355,7 @@ impl<'a> ConfigLoader<'a> {
         for entry in extends_list {
             if let Some(preset_map) = preset_rules(entry) {
                 for (rule_id, severity) in preset_map {
+                    self.explicit_rules.remove(&rule_id);
                     self.config.rules.insert(rule_id, severity);
                 }
                 continue;
@@ -372,15 +384,15 @@ impl<'a> ConfigLoader<'a> {
         if let Some(new_ignores) = parsed.ignores {
             self.ignores.extend(new_ignores);
         }
-        if let Some(limits) = parsed.limits {
-            self.config.limits = limits;
+        if let Some(partial_limits) = parsed.limits {
+            merge_limits_config(&mut self.config.limits, partial_limits);
         }
         if let Some(naming) = parsed.naming {
             merge_naming_config(&mut self.config.naming, naming);
         }
         for block_spec in parsed.config {
             self.config
-                .config_blocks
+                .user_config_blocks
                 .push(compile_config_block(block_spec)?);
         }
         self.custom_specs.extend(parsed.custom_rules);
@@ -424,19 +436,6 @@ fn validate_rule_ids(rules: &HashMap<String, Severity>) -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-fn merge_naming_config(target: &mut NamingConfig, incoming: NamingConfig) {
-    for identifier in incoming.allow_identifiers {
-        if !target.allow_identifiers.contains(&identifier) {
-            target.allow_identifiers.push(identifier);
-        }
-    }
-    for function_name in incoming.allow_functions {
-        if !target.allow_functions.contains(&function_name) {
-            target.allow_functions.push(function_name);
-        }
-    }
 }
 
 fn apply_profile_defaults(

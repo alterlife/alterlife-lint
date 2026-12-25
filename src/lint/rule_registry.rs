@@ -2,7 +2,7 @@ use std::path::Path;
 
 use tree_sitter::Node;
 
-use crate::config::{LintConfig, Severity};
+use crate::config::{LintConfig, ResolvedFileConfig, Severity};
 use crate::parsers::{Analyzer, ParserKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +85,7 @@ pub enum LintEvent<'a> {
 
 pub struct RuleContext<'a> {
     pub config: &'a LintConfig,
+    pub file_config: &'a ResolvedFileConfig,
     pub path: &'a Path,
     pub parser: Option<ParserKind>,
     pub analyzer: Option<&'static dyn Analyzer>,
@@ -100,7 +101,7 @@ impl<'a> RuleContext<'a> {
         message: impl Into<String>,
         out: &mut Vec<super::Diagnostic>,
     ) {
-        let severity = self.config.effective_severity(self.path, rule_id);
+        let severity = self.file_config.severity(rule_id);
         if severity == Severity::Off {
             return;
         }
@@ -194,5 +195,5 @@ fn is_skipped(meta: RuleMeta, context: &RuleContext<'_>) -> bool {
     }
     meta.rule_ids
         .iter()
-        .all(|rule_id| context.config.effective_severity(context.path, rule_id) == Severity::Off)
+        .all(|rule_id| context.file_config.severity(rule_id) == Severity::Off)
 }

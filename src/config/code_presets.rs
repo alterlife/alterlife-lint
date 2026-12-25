@@ -152,7 +152,7 @@ pub fn default_preset_blocks() -> Vec<PresetBlock> {
             rules: Vec::new(),
             allow_doc_unicode: None,
             test_scope: Some(true),
-            check_max_file_lines: Some(false),
+            check_max_file_lines: None,
         },
     ]
 }

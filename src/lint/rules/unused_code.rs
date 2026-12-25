@@ -212,11 +212,7 @@ fn collect_applicable_imports(
     ast_ctx: &AstContext<'_>,
     session: &LintSession<'_>,
 ) -> Vec<crate::parsers::ImportBinding> {
-    if session
-        .config
-        .effective_severity(session.path, "hygiene/unused-import")
-        == crate::config::Severity::Off
-    {
+    if session.effective_severity("hygiene/unused-import") == crate::config::Severity::Off {
         return Vec::new();
     }
     ast_ctx
@@ -230,10 +226,7 @@ fn collect_applicable_priv_fns(
     session: &LintSession<'_>,
 ) -> Vec<crate::parsers::BindingSite> {
     if ast_ctx.in_tests
-        || session
-            .config
-            .effective_severity(session.path, "hygiene/unused-private-fn")
-            == crate::config::Severity::Off
+        || session.effective_severity("hygiene/unused-private-fn") == crate::config::Severity::Off
     {
         return Vec::new();
     }

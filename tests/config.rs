@@ -73,7 +73,11 @@ fn honors_ignores_extends_config_overrides_and_custom_file_rules() {
         "pub fn bad_ignored() { unsafe {}; }\n",
     )
     .unwrap();
-    fs::write(work_dir.join("notes/draft.txt"), "forbidden_marker\n").unwrap();
+    fs::write(
+        work_dir.join("notes/draft.txt"),
+        "forbidden_marker ok\u{2014}dash forbidden_marker\n",
+    )
+    .unwrap();
     fs::write(
         work_dir.join("base.toml"),
         "\
@@ -112,8 +116,15 @@ pattern = \"forbidden_marker\"
     assert_eq!(lint_out.status.code(), Some(1));
     let diagnostics: serde_json::Value = serde_json::from_slice(&lint_out.stdout).unwrap();
     let entries = diagnostics.as_array().unwrap();
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    assert_eq!(entries[0]["rule"], "custom/no-marker");
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    let marker_count = entries
+        .iter()
+        .filter(|entry| entry["rule"] == "custom/no-marker")
+        .count();
+    assert_eq!(marker_count, 2, "{entries:?}");
+    assert!(entries
+        .iter()
+        .any(|entry| entry["rule"] == "text/ascii" && entry["severity"] == "warn"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -262,6 +273,156 @@ rules = { \"hygiene/no-debug-print\" = \"off\" }
     assert!(!diagnostics
         .iter()
         .any(|diagnostic| diagnostic["rule"] == "hygiene/no-todo"));
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-diamond");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("shared.toml"),
+        "[limits]\nmax_params = 2\nmax_returns = 1\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("branch_a.toml"),
+        "extends = [\"shared.toml\"]\n[rules]\n\"hygiene/no-todo\" = \"off\"\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("branch_b.toml"),
+        "extends = [\"shared.toml\"]\n[limits]\nmax_complexity = 20\n",
+    )
+    .unwrap();
+    let root_config = work_dir.join("root.toml");
+    fs::write(
+        &root_config,
+        "extends = [\"branch_a.toml\", \"branch_b.toml\", \"preset:strict\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("sample.rs"),
+        "// TODO: check preset reset\npub fn tri(first: i32, second: i32, third: i32) { let _ = (first, second, third); }\n",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args([
+            "lint",
+            "--profile",
+            "standard",
+            "--format",
+            "json",
+            "--config",
+        ])
+        .arg(&root_config)
+        .arg(work_dir.join("sample.rs"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostics = parsed.as_array().unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["rule"] == "complexity/max-params"),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["rule"] == "hygiene/no-todo"
+                && diagnostic["severity"] == "error"),
+        "{diagnostics:?}"
+    );
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn decouples_custom_rules_and_respects_top_level_rules_and_test_scope_overrides() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-decouple");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(work_dir.join("tests")).unwrap();
+    fs::create_dir_all(work_dir.join("pkg")).unwrap();
+
+    fs::write(work_dir.join("notes.csv"), "col\u{2014}val\n").unwrap();
+    fs::write(work_dir.join("off.sql"), "select 1;\n").unwrap();
+    fs::write(work_dir.join("pkg/__init__.py"), "import os\n").unwrap();
+    let long_test = "pub fn entry() {}\n".repeat(4);
+    fs::write(work_dir.join("tests/big.rs"), long_test).unwrap();
+
+    let config_path = work_dir.join("config.toml");
+    fs::write(
+        &config_path,
+        "\
+[rules]
+\"hygiene/unused-import\" = \"error\"
+
+[limits]
+max_file_lines = 2
+
+[[config]]
+files = [\"tests/big.rs\"]
+test_scope = false
+
+[[custom_rules]]
+id = \"custom/global\"
+match = \"file\"
+severity = \"error\"
+message = \"Global hit\"
+pattern = \"forbidden\"
+
+[[custom_rules]]
+id = \"custom/off\"
+match = \"file\"
+severity = \"off\"
+message = \"Disabled\"
+files = [\"*.sql\"]
+pattern = \"select\"
+",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args(["lint", "--format", "json", "--config"])
+        .arg(&config_path)
+        .arg(&work_dir)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostics = parsed.as_array().unwrap();
+    assert!(
+        !diagnostics.iter().any(|diagnostic| {
+            diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("notes.csv") || path.ends_with("off.sql"))
+        }),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic["rule"] == "hygiene/unused-import"
+                && diagnostic["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("__init__.py"))
+        }),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic["rule"] == "text/max-file-lines"
+                && diagnostic["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("tests/big.rs"))
+        }),
+        "{diagnostics:?}"
+    );
 
     let _ = fs::remove_dir_all(&work_dir);
 }

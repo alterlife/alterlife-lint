@@ -1,11 +1,10 @@
 use std::io;
-use std::path::Path;
 
 use globset::GlobSet;
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::file_discovery::{compile_glob_set, matches_glob_set_in_base};
+use crate::file_discovery::compile_glob_set;
 
 use super::Severity;
 
@@ -32,17 +31,17 @@ pub struct CompiledCustomRule {
 }
 
 impl CompiledCustomRule {
-    pub fn matches_path(&self, path: &Path, base_dir: Option<&Path>) -> bool {
+    pub fn matches_key(&self, normalized_key: &str) -> bool {
         match &self.files {
-            Some(glob_set) => matches_glob_set_in_base(glob_set, path, base_dir),
+            Some(glob_set) => glob_set.is_match(normalized_key),
             None => true,
         }
     }
 
-    pub fn find_matches<'a>(&'a self, content: &'a str) -> Vec<(usize, usize)> {
+    pub fn find_matches(&self, content: &str) -> Vec<(usize, usize)> {
         let mut hits = Vec::new();
         for (line_index, line) in content.lines().enumerate() {
-            if let Some(found) = self.pattern.find(line) {
+            for found in self.pattern.find_iter(line) {
                 hits.push((line_index + 1, found.start() + 1));
             }
         }

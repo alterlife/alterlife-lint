@@ -2,10 +2,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use globset::GlobSet;
 use serde::Serialize;
 use tree_sitter::Node;
 
-use crate::file_discovery::{collect_target_files, compile_glob_set};
+use crate::file_discovery::collect_target_files;
 use crate::parsers::{analyzer_for, is_supported_code_file, parse_source, resolve_source_units};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -68,7 +69,7 @@ impl<'a> IndexSink<'a> {
 
 /// Runs AST symbol and import extraction over all supported source files under `paths`.
 pub fn run_index(paths: &[PathBuf]) -> io::Result<String> {
-    let empty_excludes = compile_glob_set(&[])?;
+    let empty_excludes = GlobSet::empty();
     let files = collect_target_files(paths, &empty_excludes, None)?;
     let mut analyses = Vec::new();
     for file in files {

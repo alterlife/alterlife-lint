@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tree_sitter::Node;
 
-use crate::config::{LintConfig, Profile, Severity};
+use crate::config::{LintConfig, Profile, ResolvedFileConfig, Severity};
 use crate::file_discovery::{collect_target_files, read_utf8_if_text};
 use crate::parsers::{
     analyzer_for, is_comment_kind, parse_source, path_extension, resolve_source_units_with_parser,
@@ -51,20 +51,43 @@ impl LintReport {
 pub struct LintSession<'a> {
     pub config: &'a LintConfig,
     pub path: &'a Path,
+    resolved: Option<&'a ResolvedFileConfig>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> LintSession<'a> {
+    #[cfg(test)]
     pub fn new(config: &'a LintConfig, path: &'a Path) -> Self {
         Self {
             config,
             path,
+            resolved: None,
             diagnostics: Vec::new(),
         }
     }
 
+    pub fn with_resolved(
+        config: &'a LintConfig,
+        path: &'a Path,
+        resolved: &'a ResolvedFileConfig,
+    ) -> Self {
+        Self {
+            config,
+            path,
+            resolved: Some(resolved),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    pub fn effective_severity(&self, rule_id: &str) -> Severity {
+        match self.resolved {
+            Some(file_config) => file_config.severity(rule_id),
+            None => self.config.effective_severity(self.path, rule_id),
+        }
+    }
+
     pub fn emit(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
-        let severity = self.config.effective_severity(self.path, rule);
+        let severity = self.effective_severity(rule);
         if severity == Severity::Off {
             return;
         }
@@ -108,19 +131,27 @@ fn lint_file(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> io::Result<()> {
     let extension = path_extension(path);
-    if !config.should_lint_text_path(path, &extension) {
+    let resolved = config.resolve_for_path(path, &extension);
+    let has_custom = config.has_matching_custom_rule(&resolved.match_key);
+    if !resolved.should_lint_builtin && !has_custom {
         return Ok(());
     }
     let Some(content) = read_utf8_if_text(path)? else {
         return Ok(());
     };
-    let in_tests = config.is_test_path(path);
+    if has_custom {
+        run_custom_file_rules(path, &content, &resolved.match_key, config, diagnostics);
+    }
+    if !resolved.should_lint_builtin {
+        return Ok(());
+    }
     let file_context = RuleContext {
         config,
+        file_config: &resolved,
         path,
         parser: None,
         analyzer: None,
-        in_tests,
+        in_tests: resolved.in_tests,
     };
     registry.dispatch_file(
         FileEvent {
@@ -130,10 +161,8 @@ fn lint_file(
         &file_context,
         diagnostics,
     );
-    run_custom_file_rules(path, &content, config, diagnostics);
 
-    let parser_override = config.parser_override(path);
-    for unit in resolve_source_units_with_parser(path, &content, parser_override) {
+    for unit in resolve_source_units_with_parser(path, &content, resolved.parser_override) {
         lint_source_unit(&unit, &file_context, registry, diagnostics);
     }
     Ok(())
@@ -142,13 +171,12 @@ fn lint_file(
 fn run_custom_file_rules(
     path: &Path,
     content: &str,
+    match_key: &str,
     config: &LintConfig,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for custom_rule in &config.custom_rules {
-        if custom_rule.severity == Severity::Off
-            || !custom_rule.matches_path(path, config.base_dir.as_deref())
-        {
+        if custom_rule.severity == Severity::Off || !custom_rule.matches_key(match_key) {
             continue;
         }
         for (line, column) in custom_rule.find_matches(content) {
@@ -183,6 +211,7 @@ fn lint_source_unit(
     let root = tree.root_node();
     let base_context = RuleContext {
         config: file_context.config,
+        file_config: file_context.file_config,
         path: file_context.path,
         parser: Some(unit.kind),
         analyzer: Some(analyzer),
@@ -235,6 +264,7 @@ fn walk_ast(
     };
     let scoped_context = RuleContext {
         config: context.config,
+        file_config: context.file_config,
         path: context.path,
         parser: context.parser,
         analyzer: context.analyzer,

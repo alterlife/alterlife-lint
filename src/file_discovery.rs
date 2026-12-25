@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 
 const HARD_IGNORED_DIRS: &[&str] = &[
@@ -24,12 +24,15 @@ pub fn compile_glob_set(patterns: &[String]) -> io::Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         let normalized = pattern.trim_start_matches("./");
-        let glob = Glob::new(normalized).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Invalid glob pattern '{pattern}': {error}"),
-            )
-        })?;
+        let glob = GlobBuilder::new(normalized)
+            .literal_separator(true)
+            .build()
+            .map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Invalid glob pattern '{pattern}': {error}"),
+                )
+            })?;
         builder.add(glob);
     }
     builder
@@ -119,21 +122,27 @@ fn is_ignored_dir(entry: &ignore::DirEntry) -> bool {
     is_dir && HARD_IGNORED_DIRS.contains(&name)
 }
 
-pub fn matches_glob_set_in_base(glob_set: &GlobSet, path: &Path, base_dir: Option<&Path>) -> bool {
+pub fn normalize_match_key(path: &Path, base_dir: Option<&Path>) -> String {
     if let Some(root) = base_dir {
         if let Ok(relative) = path.strip_prefix(root) {
-            return matches_glob_set(glob_set, relative);
+            return normalize_match_path(relative);
         }
         if let Ok(canonical) = fs::canonicalize(path) {
             if let Ok(relative) = canonical.strip_prefix(root) {
-                return matches_glob_set(glob_set, relative);
+                return normalize_match_path(relative);
             }
         }
     }
-    matches_glob_set(glob_set, path)
+    normalize_match_path(path)
 }
 
-pub fn matches_glob_set(glob_set: &GlobSet, path: &Path) -> bool {
+pub fn matches_glob_set_in_base(glob_set: &GlobSet, path: &Path, base_dir: Option<&Path>) -> bool {
+    let key = normalize_match_key(path, base_dir);
+    glob_set.is_match(&key)
+}
+
+#[cfg(test)]
+fn matches_glob_set(glob_set: &GlobSet, path: &Path) -> bool {
     let normalized = normalize_match_path(path);
     glob_set.is_match(&normalized)
 }
@@ -146,6 +155,7 @@ mod tests {
     fn matches_globset_patterns_and_rejects_invalid_globs() {
         let set = compile_glob_set(&[
             "**/generated/**".to_string(),
+            "**/test_*".to_string(),
             "ignored/*.rs".to_string(),
             "file_?.py".to_string(),
         ])
@@ -155,6 +165,12 @@ mod tests {
             Path::new("apps/web/generated/schema.ts")
         ));
         assert!(matches_glob_set(&set, Path::new("./ignored/skip.rs")));
+        assert!(!matches_glob_set(&set, Path::new("ignored/nested/skip.rs")));
+        assert!(matches_glob_set(&set, Path::new("tests/test_app.py")));
+        assert!(!matches_glob_set(
+            &set,
+            Path::new("src/test_helpers/config.rs")
+        ));
         assert!(matches_glob_set(&set, Path::new("file_a.py")));
         assert!(!matches_glob_set(&set, Path::new("file_ab.py")));
 
@@ -175,7 +191,7 @@ mod tests {
         fs::write(&binary_path, b"\x00\xff\xfe").unwrap();
         fs::write(base.join("node_modules/pkg/index.js"), "console.log(1);\n").unwrap();
 
-        let empty_set = compile_glob_set(&[]).unwrap();
+        let empty_set = GlobSet::empty();
         let files = collect_target_files(&[base.clone(), kept.clone()], &empty_set, None).unwrap();
         assert_eq!(files, vec![binary_path.clone(), kept.clone()]);
         assert!(read_utf8_if_text(&binary_path).unwrap().is_none());

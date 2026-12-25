@@ -119,7 +119,8 @@ impl Rule for CommentHygieneRule {
             line: node_event.node.start_position().row + 1 + node_event.line_offset,
             column: node_event.node.start_position().column + 1,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         code_hygiene::check_comment(node_event.node, &ast_context, position, &mut session);
         out.extend(session.diagnostics);
     }
@@ -159,7 +160,8 @@ impl Rule for NodeHygieneRule {
             line: node_event.node.start_position().row + 1 + node_event.line_offset,
             column: node_event.node.start_position().column + 1,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         if !context.in_tests {
             if analyzer.is_suppressed_attr(node_event.node, node_event.bytes) {
                 session.emit(
@@ -199,7 +201,8 @@ impl Rule for CommentRatioRule {
         let LintEvent::UnitExit(unit_event) = event else {
             return;
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         code_hygiene::check_comment_ratio(
             unit_event.code,
             unit_event.comment_lines,
@@ -244,7 +247,8 @@ impl Rule for FunctionLimitsRule {
             line: node_event.node.start_position().row + 1 + node_event.line_offset,
             column: node_event.node.start_position().column + 1,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         complexity_limits::check_function_limits(
             node_event.node,
             &ast_context,
@@ -285,7 +289,8 @@ impl Rule for FunctionNamingRule {
             line_offset: node_event.line_offset,
             in_tests: context.in_tests,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         identifier_naming::check_function_name(node_event.node, &ast_context, &mut session);
         out.extend(session.diagnostics);
     }
@@ -325,7 +330,8 @@ impl Rule for BindingNamingRule {
             line: node_event.node.start_position().row + 1 + node_event.line_offset,
             column: node_event.node.start_position().column + 1,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         identifier_naming::check_binding_identifier(
             node_event.node,
             &ast_context,
@@ -366,7 +372,8 @@ impl Rule for UnreachableCodeRule {
             line_offset: node_event.line_offset,
             in_tests: context.in_tests,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         unused_code::check_unreachable_in_block(node_event.node, &ast_context, &mut session);
         out.extend(session.diagnostics);
     }
@@ -402,7 +409,8 @@ impl Rule for UnusedLocalRule {
             line_offset: node_event.line_offset,
             in_tests: context.in_tests,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         unused_code::check_unused_locals(node_event.node, &ast_context, &mut session);
         out.extend(session.diagnostics);
     }
@@ -438,7 +446,8 @@ impl Rule for FileUnusedRule {
             line_offset: unit_event.line_offset,
             in_tests: context.in_tests,
         };
-        let mut session = LintSession::new(context.config, context.path);
+        let mut session =
+            LintSession::with_resolved(context.config, context.path, context.file_config);
         unused_code::check_file_unused(unit_event.root, &ast_context, &mut session);
         out.extend(session.diagnostics);
     }

@@ -31,7 +31,7 @@ impl Rule for AsciiRule {
         let LintEvent::File(file_event) = event else {
             return;
         };
-        let allow_doc_unicode = context.config.allows_doc_unicode(file_event.path);
+        let allow_doc_unicode = context.file_config.allow_doc_unicode;
         check_ascii(file_event.content, allow_doc_unicode, context, out);
     }
 }
@@ -58,10 +58,11 @@ impl Rule for MaxFileLinesRule {
         let LintEvent::File(file_event) = event else {
             return;
         };
-        if !context.config.should_check_max_file_lines(file_event.path) {
+        if !context.file_config.check_max_file_lines {
             return;
         }
-        let mut session = LintSession::new(context.config, file_event.path);
+        let mut session =
+            LintSession::with_resolved(context.config, file_event.path, context.file_config);
         check_file_line_limit(file_event.content, &mut session);
         out.extend(session.diagnostics);
     }
@@ -82,21 +83,27 @@ pub fn check_file_line_limit(content: &str, session: &mut LintSession<'_>) {
     }
 }
 
+fn is_emoji_char(character: char) -> bool {
+    let codepoint = character as u32;
+    matches!(
+        codepoint,
+        0x200D
+            | 0x20E3
+            | 0x2600..=0x27BF
+            | 0xFE00..=0xFE0F
+            | 0x1F1E6..=0x1F1FF
+            | 0x1F300..=0x1FAFF
+    )
+}
+
 fn is_allowed_doc_char(character: char) -> bool {
     let codepoint = character as u32;
-    if codepoint <= 127 {
+    if codepoint <= 127 || is_emoji_char(character) {
         return true;
     }
     matches!(
         codepoint,
-        0x2190..=0x21FF
-            | 0x2500..=0x257F
-            | 0x2580..=0x259F
-            | 0x25A0..=0x25FF
-            | 0x2600..=0x27BF
-            | 0x2800..=0x28FF
-            | 0x1F300..=0x1FAFF
-            | 0xFE00..=0xFE0F
+        0x2190..=0x21FF | 0x2500..=0x257F | 0x2580..=0x259F | 0x25A0..=0x25FF | 0x2800..=0x28FF
     )
 }
 
@@ -111,7 +118,7 @@ fn check_ascii(
             if allow_doc_unicode {
                 !is_allowed_doc_char(character)
             } else {
-                !character.is_ascii()
+                !character.is_ascii() && !is_emoji_char(character)
             }
         });
         if let Some((column_index, bad_char)) = bad {
@@ -138,8 +145,10 @@ mod tests {
     #[test]
     fn enforces_ascii_doc_unicode_via_config_blocks_without_hardcoded_extension() {
         let config = LintConfig::default();
+        let md_resolved = config.resolve_for_path(Path::new("README.md"), "md");
         let md_context = RuleContext {
             config: &config,
+            file_config: &md_resolved,
             path: Path::new("README.md"),
             parser: None,
             analyzer: None,
@@ -158,8 +167,10 @@ mod tests {
         assert_eq!(md_out[0].rule, "text/ascii");
         assert!(md_out[0].message.contains("U+2014"));
 
+        let rs_resolved = config.resolve_for_path(Path::new("demo.rs"), "rs");
         let rs_context = RuleContext {
             config: &config,
+            file_config: &rs_resolved,
             path: Path::new("demo.rs"),
             parser: None,
             analyzer: None,
@@ -176,6 +187,17 @@ mod tests {
         );
         assert_eq!(rs_out.len(), 1);
         assert!(rs_out[0].message.contains("U+2192"));
+
+        let mut emoji_out = Vec::new();
+        ASCII_RULE.on_event(
+            LintEvent::File(FileEvent {
+                content: "let badge = \"\u{1F680} \u{2705} \u{1F1EE}\u{1F1F3}\";\n",
+                path: Path::new("demo.rs"),
+            }),
+            &rs_context,
+            &mut emoji_out,
+        );
+        assert!(emoji_out.is_empty(), "{emoji_out:?}");
     }
 
     #[test]
