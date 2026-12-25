@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::languages::SyntaxKinds;
+use crate::parsers::SyntaxKinds;
 
 pub(super) fn max_call_chain_depth(body: Node<'_>, syntax: &SyntaxKinds) -> usize {
     let mut max_seen = 0usize;

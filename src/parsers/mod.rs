@@ -1,17 +1,17 @@
-pub mod markup;
+pub mod ecmascript;
+pub mod embedded_scripts;
 pub mod python;
 pub mod rust;
-pub mod script;
 
 use std::path::Path;
 
 use tree_sitter::{Language, Node, Parser, Tree};
 
-use crate::index::IndexSink;
+use crate::discover::file_index::IndexSink;
 
-/// Supported AST-analyzed source languages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LanguageKind {
+/// Supported AST-analyzed source parsers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParserKind {
     Rust,
     TypeScript,
     Tsx,
@@ -19,10 +19,22 @@ pub enum LanguageKind {
     Python,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafetyKind {
+    Unsafe,
+    Unwrap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SafetyFinding {
+    pub kind: SafetyKind,
+    pub message: &'static str,
+}
+
 /// Extracted code unit with line offset relative to its host file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceUnit {
-    pub kind: LanguageKind,
+    pub kind: ParserKind,
     pub code: String,
     pub line_offset: usize,
 }
@@ -148,7 +160,7 @@ pub trait Analyzer: Sync {
         None
     }
 
-    fn check_safety(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    fn check_safety(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<SafetyFinding> {
         None
     }
 
@@ -221,23 +233,34 @@ pub trait Analyzer: Sync {
     }
 }
 
-pub fn analyzer_for(kind: LanguageKind) -> &'static dyn Analyzer {
+pub fn analyzer_for(kind: ParserKind) -> &'static dyn Analyzer {
     match kind {
-        LanguageKind::Rust => &rust::RUST,
-        LanguageKind::TypeScript => &script::TYPESCRIPT,
-        LanguageKind::Tsx => &script::TSX,
-        LanguageKind::JavaScript => &script::JAVASCRIPT,
-        LanguageKind::Python => &python::PYTHON,
+        ParserKind::Rust => &rust::RUST,
+        ParserKind::TypeScript => &ecmascript::TYPESCRIPT,
+        ParserKind::Tsx => &ecmascript::TSX,
+        ParserKind::JavaScript => &ecmascript::JAVASCRIPT,
+        ParserKind::Python => &python::PYTHON,
     }
 }
 
-pub fn kind_for_extension(extension: &str) -> Option<LanguageKind> {
+pub fn parser_kind_from_name(name: &str) -> Option<ParserKind> {
+    match name {
+        "rust" => Some(ParserKind::Rust),
+        "typescript" => Some(ParserKind::TypeScript),
+        "tsx" => Some(ParserKind::Tsx),
+        "javascript" => Some(ParserKind::JavaScript),
+        "python" => Some(ParserKind::Python),
+        _ => None,
+    }
+}
+
+pub fn kind_for_extension(extension: &str) -> Option<ParserKind> {
     match extension {
-        "rs" => Some(LanguageKind::Rust),
-        "ts" | "mts" | "cts" => Some(LanguageKind::TypeScript),
-        "tsx" => Some(LanguageKind::Tsx),
-        "js" | "mjs" | "cjs" | "jsx" => Some(LanguageKind::JavaScript),
-        "py" => Some(LanguageKind::Python),
+        "rs" => Some(ParserKind::Rust),
+        "ts" | "mts" | "cts" => Some(ParserKind::TypeScript),
+        "tsx" => Some(ParserKind::Tsx),
+        "js" | "mjs" | "cjs" | "jsx" => Some(ParserKind::JavaScript),
+        "py" => Some(ParserKind::Python),
         _ => None,
     }
 }
@@ -251,7 +274,7 @@ pub fn path_extension(path: &Path) -> String {
 
 pub fn is_supported_code_file(path: &Path) -> bool {
     let extension = path_extension(path);
-    kind_for_extension(&extension).is_some() || markup::is_markup_extension(&extension)
+    kind_for_extension(&extension).is_some() || embedded_scripts::is_markup_extension(&extension)
 }
 
 pub fn resolve_source_units(path: &Path, source: &str) -> Vec<SourceUnit> {
@@ -263,10 +286,25 @@ pub fn resolve_source_units(path: &Path, source: &str) -> Vec<SourceUnit> {
             line_offset: 0,
         }];
     }
-    if markup::is_markup_extension(&extension) {
-        return markup::extract_embedded_units(&extension, source);
+    if embedded_scripts::is_markup_extension(&extension) {
+        return embedded_scripts::extract_embedded_units(&extension, source);
     }
     Vec::new()
+}
+
+pub fn resolve_source_units_with_parser(
+    path: &Path,
+    source: &str,
+    parser_override: Option<ParserKind>,
+) -> Vec<SourceUnit> {
+    if let Some(kind) = parser_override {
+        return vec![SourceUnit {
+            kind,
+            code: source.to_string(),
+            line_offset: 0,
+        }];
+    }
+    resolve_source_units(path, source)
 }
 
 pub fn parse_source(analyzer: &dyn Analyzer, source: &str) -> Option<Tree> {

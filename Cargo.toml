@@ -6,7 +6,9 @@ description = "Native Tree-sitter AST indexer and deterministic polyglot linter"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+globset = "0.4"
 ignore = "0.4"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"

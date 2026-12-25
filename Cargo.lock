@@ -16,7 +16,9 @@ name = "alterlife-lint"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "globset",
  "ignore",
+ "regex",
  "serde",
  "serde_json",
  "toml",

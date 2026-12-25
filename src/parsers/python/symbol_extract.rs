@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::index::{field_text, node_text, IndexSink};
+use crate::discover::file_index::{field_text, node_text, IndexSink};
 
 pub(super) fn extract_ast(root: Node<'_>, sink: &mut IndexSink<'_>) {
     extract_top_level_symbols(root, sink);
@@ -83,8 +83,8 @@ fn extract_from_stmt(node: Node<'_>, line: usize, sink: &mut IndexSink<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::python::PYTHON;
+    use crate::parsers::parse_source;
+    use crate::parsers::python::PYTHON;
 
     #[test]
     fn extracts_python_imports_and_decorated_symbols() {

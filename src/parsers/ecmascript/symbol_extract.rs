@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::index::{field_text, node_text, IndexSink, SymbolEntry};
+use crate::discover::file_index::{field_text, node_text, IndexSink, SymbolEntry};
 
 pub(super) fn extract_ast(root: Node<'_>, sink: &mut IndexSink<'_>) {
     let mut cursor = root.walk();
@@ -209,8 +209,8 @@ fn find_child_kind<'a>(node: Node<'a>, kind: &str) -> Option<Node<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::script::TYPESCRIPT;
+    use crate::parsers::ecmascript::TYPESCRIPT;
+    use crate::parsers::parse_source;
 
     #[test]
     fn extracts_esm_imports_reexports_dynamic_imports_and_symbols() {

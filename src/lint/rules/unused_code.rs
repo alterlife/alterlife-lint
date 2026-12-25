@@ -2,12 +2,12 @@ use std::collections::HashSet;
 
 use tree_sitter::Node;
 
-use crate::languages::is_comment_kind;
 use crate::lint::ref_scan::{
     collect_param_read_nodes, collect_pattern_read_nodes, visit_ref_idents,
 };
 use crate::lint::scope::ScopeTracker;
 use crate::lint::{AstContext, LintSession, SourcePos};
+use crate::parsers::is_comment_kind;
 
 /// Checks a block for statements appearing after an unconditional exit (`return`/`throw`/`raise`/`break`/`continue`).
 pub fn check_unreachable_in_block(
@@ -29,7 +29,7 @@ pub fn check_unreachable_in_block(
                     line: child.start_position().row + 1 + ast_ctx.line_offset,
                     column: child.start_position().column + 1,
                 },
-                "unreachable-code",
+                "hygiene/unreachable-code",
                 "Statement is unreachable after exit",
             );
             return;
@@ -191,7 +191,7 @@ fn record_scoped_ref(node: Node<'_>, ast_ctx: &AstContext<'_>, tracker: &mut Sco
 /// Checks a standalone source file for unused imports and unused file-private functions.
 pub fn check_file_unused(root: Node<'_>, ast_ctx: &AstContext<'_>, session: &mut LintSession<'_>) {
     let imports = collect_applicable_imports(root, ast_ctx, session);
-    let priv_fns = collect_applicable_priv_fns(root, ast_ctx);
+    let priv_fns = collect_applicable_priv_fns(root, ast_ctx, session);
     if imports.is_empty() && priv_fns.is_empty() {
         return;
     }
@@ -211,12 +211,11 @@ fn collect_applicable_imports(
     root: Node<'_>,
     ast_ctx: &AstContext<'_>,
     session: &LintSession<'_>,
-) -> Vec<crate::languages::ImportBinding> {
+) -> Vec<crate::parsers::ImportBinding> {
     if session
-        .path
-        .file_name()
-        .and_then(|file_name| file_name.to_str())
-        == Some("__init__.py")
+        .config
+        .effective_severity(session.path, "hygiene/unused-import")
+        == crate::config::Severity::Off
     {
         return Vec::new();
     }
@@ -228,8 +227,14 @@ fn collect_applicable_imports(
 fn collect_applicable_priv_fns(
     root: Node<'_>,
     ast_ctx: &AstContext<'_>,
-) -> Vec<crate::languages::BindingSite> {
-    if ast_ctx.in_tests {
+    session: &LintSession<'_>,
+) -> Vec<crate::parsers::BindingSite> {
+    if ast_ctx.in_tests
+        || session
+            .config
+            .effective_severity(session.path, "hygiene/unused-private-fn")
+            == crate::config::Severity::Off
+    {
         return Vec::new();
     }
     ast_ctx
@@ -238,7 +243,7 @@ fn collect_applicable_priv_fns(
 }
 
 fn emit_unused_imports(
-    imports: &[crate::languages::ImportBinding],
+    imports: &[crate::parsers::ImportBinding],
     refs: &HashSet<String>,
     ast_ctx: &AstContext<'_>,
     session: &mut LintSession<'_>,
@@ -250,7 +255,7 @@ fn emit_unused_imports(
                     line: imp.line + ast_ctx.line_offset,
                     column: imp.column,
                 },
-                "unused-import",
+                "hygiene/unused-import",
                 format!("Imported symbol '{}' is never used", imp.name),
             );
         }
@@ -258,7 +263,7 @@ fn emit_unused_imports(
 }
 
 fn emit_unused_private_fns(
-    priv_fns: &[crate::languages::BindingSite],
+    priv_fns: &[crate::parsers::BindingSite],
     refs: &HashSet<String>,
     ast_ctx: &AstContext<'_>,
     session: &mut LintSession<'_>,
@@ -270,14 +275,14 @@ fn emit_unused_private_fns(
                     line: fn_site.line + ast_ctx.line_offset,
                     column: fn_site.column,
                 },
-                "unused-private-fn",
+                "hygiene/unused-private-fn",
                 format!("Private function '{}' is never referenced", fn_site.name),
             );
         }
     }
 }
 
-fn is_exit_statement(node: Node<'_>, syntax: &crate::languages::SyntaxKinds) -> bool {
+fn is_exit_statement(node: Node<'_>, syntax: &crate::parsers::SyntaxKinds) -> bool {
     if syntax.is_exit(node.kind()) {
         return true;
     }
@@ -314,10 +319,10 @@ mod tests {
     use std::path::Path;
 
     use crate::config::LintConfig;
-    use crate::languages::python::PYTHON;
-    use crate::languages::rust::RUST;
-    use crate::languages::script::TYPESCRIPT;
-    use crate::languages::{parse_source, Analyzer};
+    use crate::parsers::ecmascript::TYPESCRIPT;
+    use crate::parsers::python::PYTHON;
+    use crate::parsers::rust::RUST;
+    use crate::parsers::{parse_source, Analyzer};
 
     use super::*;
 
@@ -370,10 +375,10 @@ export function runFlow(unusedArg: number, _skip: number): number {
 }
 ";
         let ts_rules = collect_unused_rules(&TYPESCRIPT, "app.ts", ts_src);
-        assert!(ts_rules.contains(&"unused-import".to_string()));
-        assert!(ts_rules.contains(&"unused-private-fn".to_string()));
-        assert!(ts_rules.contains(&"unused-local".to_string()));
-        assert!(ts_rules.contains(&"unreachable-code".to_string()));
+        assert!(ts_rules.contains(&"hygiene/unused-import".to_string()));
+        assert!(ts_rules.contains(&"hygiene/unused-private-fn".to_string()));
+        assert!(ts_rules.contains(&"hygiene/unused-local".to_string()));
+        assert!(ts_rules.contains(&"hygiene/unreachable-code".to_string()));
 
         let py_src = "\
 import json
@@ -386,10 +391,10 @@ def flow():
     x = 3
 ";
         let py_rules = collect_unused_rules(&PYTHON, "app.py", py_src);
-        assert!(py_rules.contains(&"unused-import".to_string()));
-        assert!(py_rules.contains(&"unused-local".to_string()));
-        assert!(py_rules.contains(&"unreachable-code".to_string()));
-        assert!(!py_rules.contains(&"unused-private-fn".to_string()));
+        assert!(py_rules.contains(&"hygiene/unused-import".to_string()));
+        assert!(py_rules.contains(&"hygiene/unused-local".to_string()));
+        assert!(py_rules.contains(&"hygiene/unreachable-code".to_string()));
+        assert!(!py_rules.contains(&"hygiene/unused-private-fn".to_string()));
     }
 
     #[test]
@@ -436,7 +441,10 @@ pub fn demo(opt: Option<i32>, fallback: i32) -> i32 {
 }
 ";
         let rs_rules = collect_unused_rules(&RUST, "shadow.rs", rs_shadow);
-        assert_eq!(rs_rules, vec!["unused-local", "unused-local"]);
+        assert_eq!(
+            rs_rules,
+            vec!["hygiene/unused-local", "hygiene/unused-local"]
+        );
 
         let py_nested_shadow = "\
 def outer():
@@ -447,7 +455,7 @@ def outer():
     return inner()
 ";
         assert!(collect_unused_rules(&PYTHON, "nested.py", py_nested_shadow)
-            .contains(&"unused-local".to_string()));
+            .contains(&"hygiene/unused-local".to_string()));
 
         let py_late_capture = "\
 def outer():
@@ -476,7 +484,7 @@ export function run(use: (n: number) => void): void {
 ";
         assert!(
             collect_unused_rules(&TYPESCRIPT, "dead_outer.ts", js_for_dead_outer)
-                .contains(&"unused-local".to_string())
+                .contains(&"hygiene/unused-local".to_string())
         );
     }
 
@@ -493,7 +501,7 @@ def outer():
     return mid()
 ";
         assert!(collect_unused_rules(&PYTHON, "three.py", py_three_level)
-            .contains(&"unused-local".to_string()));
+            .contains(&"hygiene/unused-local".to_string()));
 
         let py_lhs_and_default = "\
 def run(mapping, key, entry, fallback):
@@ -516,7 +524,7 @@ export function outer(use: (n: number) => void): void {
 ";
         assert_eq!(
             collect_unused_rules(&TYPESCRIPT, "nested_var.ts", js_nested_var),
-            vec!["unused-local"]
+            vec!["hygiene/unused-local"]
         );
 
         let js_destruct = "\

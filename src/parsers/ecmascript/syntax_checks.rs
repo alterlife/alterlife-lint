@@ -63,8 +63,8 @@ pub(super) fn check_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::script::JAVASCRIPT;
+    use crate::parsers::ecmascript::JAVASCRIPT;
+    use crate::parsers::parse_source;
 
     #[derive(Default)]
     struct ScriptScan {

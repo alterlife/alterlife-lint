@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::languages::{make_binding_site, BindingSite, ImportBinding};
+use crate::parsers::{make_binding_site, BindingSite, ImportBinding};
 
 pub(super) fn is_non_value_ref(node: Node<'_>, parent: Node<'_>) -> bool {
     let field = match parent.kind() {
@@ -203,8 +203,8 @@ fn push_private_fn_name(node: Option<Node<'_>>, bytes: &[u8], out: &mut Vec<Bind
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::script::TYPESCRIPT;
+    use crate::parsers::ecmascript::TYPESCRIPT;
+    use crate::parsers::parse_source;
 
     #[test]
     fn collects_script_imports_locals_and_private_functions() {

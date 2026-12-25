@@ -1,5 +1,7 @@
 use tree_sitter::Node;
 
+use crate::parsers::{SafetyFinding, SafetyKind};
+
 pub(super) fn has_boolean_return(node: Node<'_>, bytes: &[u8]) -> bool {
     if let Some(ret_node) = node.child_by_field_name("return_type") {
         return ret_node
@@ -122,18 +124,30 @@ fn macro_name<'a>(node: Node<'_>, bytes: &'a [u8]) -> Option<&'a str> {
         .and_then(|mac_node| mac_node.utf8_text(bytes).ok())
 }
 
-pub(super) fn check_safety(node: Node<'_>, bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(super) fn check_safety(node: Node<'_>, bytes: &[u8]) -> Option<SafetyFinding> {
     if node.kind() == "unsafe_block" {
-        return Some(("no-unsafe", "unsafe block is disallowed"));
+        return Some(SafetyFinding {
+            kind: SafetyKind::Unsafe,
+            message: "unsafe block is disallowed",
+        });
     }
     if node.kind() == "function_item" && is_unsafe_rust_fn(node, bytes) {
-        return Some(("no-unsafe", "unsafe fn is disallowed"));
+        return Some(SafetyFinding {
+            kind: SafetyKind::Unsafe,
+            message: "unsafe fn is disallowed",
+        });
     }
     if is_field_call(node, bytes, "unwrap") {
-        return Some(("no-unwrap", ".unwrap() is disallowed outside tests"));
+        return Some(SafetyFinding {
+            kind: SafetyKind::Unwrap,
+            message: ".unwrap() is disallowed outside tests",
+        });
     }
     if is_field_call(node, bytes, "expect") {
-        return Some(("no-unwrap", ".expect() panics instead of propagating error"));
+        return Some(SafetyFinding {
+            kind: SafetyKind::Unwrap,
+            message: ".expect() panics instead of propagating error",
+        });
     }
     None
 }
@@ -200,12 +214,12 @@ fn is_field_call(node: Node<'_>, bytes: &[u8], method: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::rust::RUST;
+    use crate::parsers::parse_source;
+    use crate::parsers::rust::RUST;
 
     #[derive(Default)]
     struct RustScan {
-        safety: Vec<&'static str>,
+        safety: Vec<SafetyKind>,
         dbg_count: usize,
         test_mods: usize,
         exit_ifs: usize,
@@ -214,8 +228,8 @@ mod tests {
     }
 
     fn scan(node: Node<'_>, bytes: &[u8], out: &mut RustScan) {
-        if let Some((rule, _)) = check_safety(node, bytes) {
-            out.safety.push(rule);
+        if let Some(finding) = check_safety(node, bytes) {
+            out.safety.push(finding.kind);
         }
         out.dbg_count += usize::from(is_debug_print(node, bytes));
         out.test_mods += usize::from(is_test_module(node, bytes));
@@ -255,8 +269,8 @@ mod unit_suite {}
         let mut found = RustScan::default();
         scan(tree.root_node(), source.as_bytes(), &mut found);
 
-        assert!(found.safety.contains(&"no-unsafe"));
-        assert!(found.safety.contains(&"no-unwrap"));
+        assert!(found.safety.contains(&SafetyKind::Unsafe));
+        assert!(found.safety.contains(&SafetyKind::Unwrap));
         assert_eq!(found.dbg_count, 1);
         assert_eq!(found.test_mods, 1);
         assert_eq!(found.exit_ifs, 0);

@@ -1,8 +1,8 @@
 use tree_sitter::Node;
 
-use crate::languages::{make_binding_site, BindingSite, ImportBinding};
+use crate::parsers::{make_binding_site, BindingSite, ImportBinding};
 
-use super::checks::is_self_param;
+use super::syntax_checks::is_self_param;
 
 pub(super) fn is_non_value_ref(node: Node<'_>, parent: Node<'_>) -> bool {
     let field = match parent.kind() {
@@ -235,8 +235,8 @@ fn push_py_import(node: Node<'_>, stmt_id: usize, bytes: &[u8], out: &mut Vec<Im
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::python::PYTHON;
+    use crate::parsers::parse_source;
+    use crate::parsers::python::PYTHON;
 
     #[test]
     fn collects_python_imports_locals_and_skips_stubs_and_globals() {

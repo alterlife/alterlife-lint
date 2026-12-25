@@ -38,15 +38,15 @@ fn enforces_strict_rules_and_emits_text_diagnostics_on_stderr() {
     let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
     for rule in [
-        "gof-pattern-name",
-        "vague-function-name",
-        "boolean-predicate-name",
-        "no-unsafe",
-        "no-unwrap",
-        "max-params",
-        "no-redundant-boolean",
-        "no-else-after-return",
-        "no-debug-print",
+        "naming/gof-pattern",
+        "naming/vague-function",
+        "naming/boolean-predicate",
+        "rust/no-unsafe",
+        "rust/no-unwrap",
+        "complexity/max-params",
+        "hygiene/no-redundant-boolean",
+        "hygiene/no-else-after-return",
+        "hygiene/no-debug-print",
     ] {
         assert!(
             diagnostics
@@ -62,7 +62,7 @@ fn enforces_strict_rules_and_emits_text_diagnostics_on_stderr() {
         .output()
         .unwrap();
     assert_eq!(text_out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&text_out.stderr).contains("[gof-pattern-name]"));
+    assert!(String::from_utf8_lossy(&text_out.stderr).contains("[naming/gof-pattern]"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -82,9 +82,9 @@ fn downgrades_quality_rules_to_warn_under_standard_profile() {
 
     let (ok, diagnostics) = lint_json(&["--profile", "standard"], &warn_file);
     assert!(ok);
-    assert!(diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic["rule"] == "max-params" && diagnostic["severity"] == "warn"));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "complexity/max-params" && diagnostic["severity"] == "warn"
+    }));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -111,34 +111,37 @@ pub fn test_issue_123() {
     assert!(!ok);
     assert!(diagnostics
         .iter()
-        .any(|diagnostic| diagnostic["rule"] == "ticket-test-name"));
+        .any(|diagnostic| diagnostic["rule"] == "naming/ticket-test"));
     assert!(diagnostics
         .iter()
-        .any(|diagnostic| diagnostic["rule"] == "no-else-after-return"));
+        .any(|diagnostic| diagnostic["rule"] == "hygiene/no-else-after-return"));
     assert!(!diagnostics
         .iter()
-        .any(|diagnostic| diagnostic["rule"] == "no-unwrap"));
+        .any(|diagnostic| diagnostic["rule"] == "rust/no-unwrap"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
 
 #[test]
-fn checks_markdown_unicode_and_skill_frontmatter() {
+fn checks_markdown_unicode_allowlist_from_presets() {
     let work_dir = std::env::temp_dir().join("alterlife-lint-cli-docs");
     let _ = fs::remove_dir_all(&work_dir);
     fs::create_dir_all(&work_dir).unwrap();
 
     fs::write(work_dir.join("ok.md"), "\u{250c}\u{2500}\u{2192}\u{2518}\n").unwrap();
-    fs::write(work_dir.join("SKILL.md"), "---\nname: demo\n---\nBody\n").unwrap();
+    fs::write(work_dir.join("bad.md"), "em\u{2014}dash\n").unwrap();
 
     let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
     assert!(diagnostics
         .iter()
-        .any(|diagnostic| diagnostic["rule"] == "skill-frontmatter"));
-    assert!(!diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic["rule"] == "ascii"));
+        .any(|diagnostic| diagnostic["rule"] == "text/ascii"
+            && diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("bad.md"))));
+    assert!(!diagnostics.iter().any(|diagnostic| diagnostic["path"]
+        .as_str()
+        .is_some_and(|path| path.ends_with("ok.md"))));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -166,10 +169,10 @@ export function activeFn(unusedParam: number): number {
     let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
     for rule in [
-        "unused-import",
-        "unused-private-fn",
-        "unused-local",
-        "unreachable-code",
+        "hygiene/unused-import",
+        "hygiene/unused-private-fn",
+        "hygiene/unused-local",
+        "hygiene/unreachable-code",
     ] {
         assert!(
             diagnostics
@@ -215,28 +218,30 @@ fn catches_suppressions_swallowed_errors_narration_and_inferred_bool_names() {
                 && diagnostic["line"] == line
         })
     };
-    assert!(has("bad.rs", "no-suppression", 1), "{diagnostics:?}");
-    assert!(has("bad.rs", "no-narration-comment", 2), "{diagnostics:?}");
-    assert!(has("bad.rs", "unused-local", 4), "{diagnostics:?}");
-    assert!(has("bad.rs", "no-unwrap", 6), "{diagnostics:?}");
-    assert!(has("bad.rs", "no-swallowed-error", 7), "{diagnostics:?}");
-    assert!(has("bad.rs", "no-debug-print", 8), "{diagnostics:?}");
-    assert!(has("bad.ts", "no-suppression", 1), "{diagnostics:?}");
-    assert!(has("bad.ts", "no-narration-comment", 2), "{diagnostics:?}");
+    let expected = [
+        ("bad.rs", "hygiene/no-suppression", 1),
+        ("bad.rs", "hygiene/no-narration-comment", 2),
+        ("bad.rs", "hygiene/unused-local", 4),
+        ("bad.rs", "rust/no-unwrap", 6),
+        ("bad.rs", "hygiene/no-swallowed-error", 7),
+        ("bad.rs", "hygiene/no-debug-print", 8),
+        ("bad.ts", "hygiene/no-suppression", 1),
+        ("bad.ts", "hygiene/no-narration-comment", 2),
+        ("bad.ts", "naming/boolean-predicate", 3),
+        ("bad.ts", "hygiene/no-debug-print", 4),
+        ("bad.ts", "hygiene/no-swallowed-error", 4),
+        ("bad.py", "hygiene/no-suppression", 1),
+        ("bad.py", "naming/boolean-predicate", 2),
+        ("bad.py", "hygiene/no-swallowed-error", 7),
+    ];
+    for (file_suffix, rule, line) in expected {
+        assert!(
+            has(file_suffix, rule, line),
+            "missing {file_suffix}:{line} {rule} in {diagnostics:?}"
+        );
+    }
     assert!(
-        has("bad.ts", "boolean-predicate-name", 3),
-        "{diagnostics:?}"
-    );
-    assert!(has("bad.ts", "no-debug-print", 4), "{diagnostics:?}");
-    assert!(has("bad.ts", "no-swallowed-error", 4), "{diagnostics:?}");
-    assert!(has("bad.py", "no-suppression", 1), "{diagnostics:?}");
-    assert!(
-        has("bad.py", "boolean-predicate-name", 2),
-        "{diagnostics:?}"
-    );
-    assert!(has("bad.py", "no-swallowed-error", 7), "{diagnostics:?}");
-    assert!(
-        !has("bad.py", "boolean-predicate-name", 4),
+        !has("bad.py", "naming/boolean-predicate", 4),
         "{diagnostics:?}"
     );
 
@@ -297,7 +302,7 @@ export function readPair(obj: { raw: number }): void {
     assert!(!ok);
     let unused: Vec<(&str, u64)> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["rule"] == "unused-local")
+        .filter(|diagnostic| diagnostic["rule"] == "hygiene/unused-local")
         .map(|diagnostic| {
             let name = diagnostic["path"]
                 .as_str()
@@ -345,7 +350,7 @@ export function makeReader(outerFallback: { picked?: number }): () => number {
     assert!(ok, "{diagnostics:?}");
     let unused: Vec<&serde_json::Value> = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["rule"] == "unused-local")
+        .filter(|diagnostic| diagnostic["rule"] == "hygiene/unused-local")
         .collect();
     assert!(unused.is_empty(), "{unused:?}");
 
@@ -374,7 +379,7 @@ fn checks_rust_pattern_shadowing_and_single_nested_block_diagnostic() {
     let shadow_unused = diagnostics
         .iter()
         .filter(|diagnostic| {
-            diagnostic["rule"] == "unused-local"
+            diagnostic["rule"] == "hygiene/unused-local"
                 && diagnostic["path"]
                     .as_str()
                     .is_some_and(|path| path.ends_with("shadow.rs"))
@@ -383,7 +388,7 @@ fn checks_rust_pattern_shadowing_and_single_nested_block_diagnostic() {
     let nested_unused = diagnostics
         .iter()
         .filter(|diagnostic| {
-            diagnostic["rule"] == "unused-local"
+            diagnostic["rule"] == "hygiene/unused-local"
                 && diagnostic["path"]
                     .as_str()
                     .is_some_and(|path| path.ends_with("nested_block.ts"))
@@ -415,13 +420,13 @@ fn checks_rust_let_condition_and_python_only_tmp_path_exemption() {
     let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
     let cond_flagged = diagnostics.iter().any(|diagnostic| {
-        diagnostic["rule"] == "abbreviated-identifier"
+        diagnostic["rule"] == "naming/abbreviated-id"
             && diagnostic["message"]
                 .as_str()
                 .is_some_and(|message| message.contains("'cond'"))
     });
     let fixture_name_flagged = diagnostics.iter().any(|diagnostic| {
-        diagnostic["rule"] == "transition-identifier"
+        diagnostic["rule"] == "naming/transition-id"
             && diagnostic["path"]
                 .as_str()
                 .is_some_and(|path| path.ends_with("tmp_path.ts"))

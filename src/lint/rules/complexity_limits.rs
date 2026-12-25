@@ -1,8 +1,8 @@
 use tree_sitter::Node;
 
-use crate::languages::{Analyzer, SyntaxKinds};
 use crate::lint::chains::max_call_chain_depth;
 use crate::lint::{AstContext, LintSession, SourcePos};
+use crate::parsers::{Analyzer, SyntaxKinds};
 
 /// Measures function body lines, statements, cyclomatic complexity, nesting, parameters, and returns.
 pub fn check_function_limits(
@@ -19,7 +19,7 @@ pub fn check_function_limits(
     if active_lines > limits.max_function_lines {
         session.emit(
             position,
-            "max-function-lines",
+            "complexity/max-function-lines",
             format!(
                 "Function body has {active_lines} lines (max {})",
                 limits.max_function_lines
@@ -30,7 +30,7 @@ pub fn check_function_limits(
     if statement_count > limits.max_statements {
         session.emit(
             position,
-            "max-statements",
+            "complexity/max-statements",
             format!(
                 "Function has {statement_count} statements (max {})",
                 limits.max_statements
@@ -41,7 +41,7 @@ pub fn check_function_limits(
     if complexity > limits.max_complexity {
         session.emit(
             position,
-            "max-complexity",
+            "complexity/max-cyclomatic",
             format!(
                 "Cyclomatic complexity is {complexity} (max {})",
                 limits.max_complexity
@@ -52,7 +52,7 @@ pub fn check_function_limits(
     if cognitive > limits.max_cognitive_complexity {
         session.emit(
             position,
-            "max-cognitive-complexity",
+            "complexity/max-cognitive",
             format!(
                 "Cognitive complexity is {cognitive} (max {})",
                 limits.max_cognitive_complexity
@@ -64,7 +64,7 @@ pub fn check_function_limits(
     if max_chain > limits.max_chain_depth {
         session.emit(
             position,
-            "max-chain-depth",
+            "complexity/max-chain-depth",
             format!(
                 "Call chain depth is {max_chain} (max {})",
                 limits.max_chain_depth
@@ -86,7 +86,7 @@ fn check_nesting_params_returns(
     if nesting > limits.max_nesting {
         session.emit(
             position,
-            "max-nesting",
+            "complexity/max-nesting",
             format!(
                 "Control flow nesting depth is {nesting} (max {})",
                 limits.max_nesting
@@ -97,7 +97,7 @@ fn check_nesting_params_returns(
     if params > limits.max_params {
         session.emit(
             position,
-            "max-params",
+            "complexity/max-params",
             format!(
                 "Function has {params} parameters (max {})",
                 limits.max_params
@@ -108,7 +108,7 @@ fn check_nesting_params_returns(
     if returns > limits.max_returns {
         session.emit(
             position,
-            "max-returns",
+            "complexity/max-returns",
             format!(
                 "Function has {returns} return statements (max {})",
                 limits.max_returns
@@ -329,7 +329,7 @@ fn visit_else_alternative(alternative: Node<'_>, nesting: usize, walk: &mut Cogn
         let mut cursor = alternative.walk();
         let inner_if = alternative
             .named_children(&mut cursor)
-            .find(|child| !crate::languages::is_comment_kind(child.kind()))
+            .find(|child| !crate::parsers::is_comment_kind(child.kind()))
             .filter(|child| is_if_node(child.kind()));
         if let Some(nested_if) = inner_if {
             walk_cognitive(nested_if, nesting, None, walk);
@@ -405,9 +405,9 @@ mod tests {
     use std::path::Path;
 
     use crate::config::LintConfig;
-    use crate::languages::python::PYTHON;
-    use crate::languages::rust::RUST;
-    use crate::languages::{parse_source, Analyzer};
+    use crate::parsers::python::PYTHON;
+    use crate::parsers::rust::RUST;
+    use crate::parsers::{parse_source, Analyzer};
 
     use super::*;
 
@@ -449,14 +449,16 @@ mod tests {
     fn flags_nesting_params_and_complexity_but_stops_at_nested_closures() {
         let deep = "fn f(a: i32, b: i32, c: i32, d: i32, e: i32, g: i32) {\n  if a > 0 { if b > 0 { if c > 0 { if d > 0 {} } } }\n}\n";
         let rules = analyze_first_fn(&RUST, deep);
-        assert!(rules.contains(&"max-params".to_string()));
-        assert!(rules.contains(&"max-nesting".to_string()));
+        assert!(rules.contains(&"complexity/max-params".to_string()));
+        assert!(rules.contains(&"complexity/max-nesting".to_string()));
 
         let with_closure = "fn outer() {\n  let cb = |x: i32| { if x > 0 && x < 9 && x != 3 && x != 4 && x != 5 && x != 6 && x != 7 {} };\n}\n";
-        assert!(!analyze_first_fn(&RUST, with_closure).contains(&"max-complexity".to_string()));
+        assert!(!analyze_first_fn(&RUST, with_closure)
+            .contains(&"complexity/max-cyclomatic".to_string()));
 
         let py_branches = "def pick(code: int, x: int) -> bool:\n  return (code == 1 or code == 2 or code == 3 or code == 4 or code == 5 or code == 6 or code == 7 or code == 8 or code == 9 or code == 10) and x > 0\n";
-        assert!(analyze_first_fn(&PYTHON, py_branches).contains(&"max-complexity".to_string()));
+        assert!(analyze_first_fn(&PYTHON, py_branches)
+            .contains(&"complexity/max-cyclomatic".to_string()));
     }
 
     #[test]
@@ -511,22 +513,24 @@ fn tangled(a: bool, b: bool, c: bool, d: bool) {
     }
 }
 ";
-        assert!(analyze_first_fn(&RUST, tangled).contains(&"max-cognitive-complexity".to_string()));
+        assert!(analyze_first_fn(&RUST, tangled).contains(&"complexity/max-cognitive".to_string()));
 
         let chained = "fn pipe(xs: Vec<i32>) { xs.iter().copied().filter(|x| *x > 0).map(|x| x + 1).rev().collect::<Vec<_>>(); }\n";
-        assert!(analyze_first_fn(&RUST, chained).contains(&"max-chain-depth".to_string()));
+        assert!(
+            analyze_first_fn(&RUST, chained).contains(&"complexity/max-chain-depth".to_string())
+        );
 
         let chain_prop = "function f(xs) { return xs.a().b().c().d().e().f().length; }\n";
-        let js_tree = parse_source(&crate::languages::script::JAVASCRIPT, chain_prop).unwrap();
+        let js_tree = parse_source(&crate::parsers::ecmascript::JAVASCRIPT, chain_prop).unwrap();
         let js_body = find_first_fn(
             js_tree.root_node(),
-            crate::languages::script::JAVASCRIPT.syntax(),
+            crate::parsers::ecmascript::JAVASCRIPT.syntax(),
         )
         .unwrap()
         .child_by_field_name("body")
         .unwrap();
         assert_eq!(
-            max_call_chain_depth(js_body, crate::languages::script::JAVASCRIPT.syntax()),
+            max_call_chain_depth(js_body, crate::parsers::ecmascript::JAVASCRIPT.syntax()),
             6
         );
     }

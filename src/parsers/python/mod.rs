@@ -1,10 +1,10 @@
-mod checks;
-mod extract;
-mod unused;
+mod symbol_extract;
+mod syntax_checks;
+mod unused_bindings;
 
 use tree_sitter::{Language, Node};
 
-use crate::index::IndexSink;
+use crate::discover::file_index::IndexSink;
 
 use super::{Analyzer, BindingSite, ImportBinding, SyntaxKinds};
 
@@ -60,23 +60,23 @@ impl Analyzer for Python {
     }
 
     fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>) {
-        extract::extract_ast(root, sink);
+        symbol_extract::extract_ast(root, sink);
     }
 
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool {
-        checks::is_binding_identifier(node, parent)
+        syntax_checks::is_binding_identifier(node, parent)
     }
 
     fn is_self_param(&self, param: Node<'_>, bytes: &[u8]) -> bool {
-        checks::is_self_param(param, bytes)
+        syntax_checks::is_self_param(param, bytes)
     }
 
     fn is_cli_stdio_print(&self, node: Node<'_>, bytes: &[u8]) -> bool {
-        checks::is_cli_stdio_print(node, bytes)
+        syntax_checks::is_cli_stdio_print(node, bytes)
     }
 
     fn check_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
-        checks::check_swallowed_error(node, bytes)
+        syntax_checks::check_swallowed_error(node, bytes)
     }
 
     fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
@@ -88,7 +88,7 @@ impl Analyzer for Python {
     }
 
     fn is_non_value_ref(&self, node: Node<'_>, parent: Node<'_>) -> bool {
-        unused::is_non_value_ref(node, parent)
+        unused_bindings::is_non_value_ref(node, parent)
     }
 
     fn is_scope_boundary(&self, kind: &str) -> bool {
@@ -108,23 +108,23 @@ impl Analyzer for Python {
     }
 
     fn collect_decl_bindings(&self, node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused::collect_decl_bindings(node, bytes)
+        unused_bindings::collect_decl_bindings(node, bytes)
     }
 
     fn collect_param_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused::collect_param_bindings(fn_node, bytes)
+        unused_bindings::collect_param_bindings(fn_node, bytes)
     }
 
     fn collect_excluded_local_names(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<String> {
-        unused::collect_excluded_names(fn_node, bytes)
+        unused_bindings::collect_excluded_names(fn_node, bytes)
     }
 
     fn collect_import_bindings(&self, root: Node<'_>, bytes: &[u8]) -> Vec<ImportBinding> {
-        unused::collect_import_bindings(root, bytes)
+        unused_bindings::collect_import_bindings(root, bytes)
     }
 
     fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused::collect_private_functions(root, bytes)
+        unused_bindings::collect_private_functions(root, bytes)
     }
 
     fn allowed_test_identifiers(&self) -> &'static [&'static str] {

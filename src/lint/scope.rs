@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
-use crate::languages::BindingSite;
 use crate::lint::{LintSession, SourcePos};
+use crate::parsers::BindingSite;
 
 struct ScopeEntry {
     site: BindingSite,
@@ -133,7 +133,7 @@ impl ScopeTracker {
                         line: entry.site.line + line_offset,
                         column: entry.site.column,
                     },
-                    "unused-local",
+                    "hygiene/unused-local",
                     format!("Local binding '{}' is never read", entry.site.name),
                 );
             }

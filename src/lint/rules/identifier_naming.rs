@@ -1,8 +1,8 @@
 use tree_sitter::Node;
 
-use crate::languages::Analyzer;
 use crate::lint::bool_return::has_inferred_boolean_return;
 use crate::lint::{AstContext, LintSession, SourcePos};
+use crate::parsers::Analyzer;
 
 const VAGUE_IDENTIFIERS: &[&str] = &[
     "data", "result", "item", "val", "tmp", "obj", "info", "stuff", "misc", "ret", "res", "arr",
@@ -82,7 +82,7 @@ fn check_test_function_name(
     };
     session.emit(
         position,
-        "ticket-test-name",
+        "naming/ticket-test",
         format!("Test function '{name}' references a ticket/issue instead of behavior"),
     );
 }
@@ -112,7 +112,7 @@ fn emit_function_name_warnings(
     if is_vague_function_name(name) {
         session.emit(
             position,
-            "vague-function-name",
+            "naming/vague-function",
             format!("Function name '{name}' uses generic filler instead of domain action"),
         );
     }
@@ -121,7 +121,7 @@ fn emit_function_name_warnings(
     if is_bool && !is_predicate_name(name) {
         session.emit(
             position,
-            "boolean-predicate-name",
+            "naming/boolean-predicate",
             format!("Boolean function '{name}' must read as a predicate (is/has/can/should/...)"),
         );
     }
@@ -181,14 +181,14 @@ pub fn check_binding_identifier(
     if is_transition_name(name) {
         session.emit(
             position,
-            "transition-identifier",
+            "naming/transition-id",
             format!("Identifier '{name}' contains a transition/patch marker"),
         );
     }
     if is_banned_gof_suffix(name) {
         session.emit(
             position,
-            "gof-pattern-name",
+            "naming/gof-pattern",
             format!("Identifier '{name}' uses banned GoF pattern suffix"),
         );
     }
@@ -208,14 +208,14 @@ fn check_identifier_hygiene(
     if VAGUE_IDENTIFIERS.contains(&name) {
         session.emit(
             position,
-            "vague-identifier",
+            "naming/vague-id",
             format!("Vague identifier name '{name}'"),
         );
     }
     if ABBREVIATED_IDENTIFIERS.contains(&name) {
         session.emit(
             position,
-            "abbreviated-identifier",
+            "naming/abbreviated-id",
             format!("Abbreviated identifier '{name}' is unclear out of context; spell out the full word or allowlist a repo convention"),
         );
     }
@@ -227,7 +227,7 @@ fn check_identifier_hygiene(
     }
     session.emit(
         position,
-        "single-letter-id",
+        "naming/single-letter-id",
         format!("Single-letter identifier '{name}'"),
     );
 }
@@ -341,8 +341,8 @@ mod tests {
     #[test]
     fn flags_abbreviations_single_letters_and_rust_closures() {
         use crate::config::LintConfig;
-        use crate::languages::parse_source;
-        use crate::languages::rust::RUST;
+        use crate::parsers::parse_source;
+        use crate::parsers::rust::RUST;
 
         let config = LintConfig::default();
         let rs_source = "fn run(items: &[i32]) { let _ = items.iter().map(|diag| diag); let _ = items.iter().map(|a| a); let _ = items.iter().map(|mut c| c); let _ = items.iter().map(|&z| z); let _ = items.iter().map(|ref k| k); let _ = items.iter().map(|typed: A| typed); let _ = [(1, 2)].iter().map(|(x, _)| x); }\n";
@@ -374,7 +374,7 @@ mod tests {
         assert!(
             rs_rules
                 .iter()
-                .any(|(rule, message)| *rule == "abbreviated-identifier"
+                .any(|(rule, message)| *rule == "naming/abbreviated-id"
                     && message.contains("'diag'")),
             "{rs_rules:?}"
         );
@@ -382,7 +382,8 @@ mod tests {
             assert!(
                 rs_rules
                     .iter()
-                    .any(|(rule, message)| *rule == "single-letter-id" && message.contains(single)),
+                    .any(|(rule, message)| *rule == "naming/single-letter-id"
+                        && message.contains(single)),
                 "missing {single}: {rs_rules:?}"
             );
         }
@@ -392,8 +393,8 @@ mod tests {
     #[test]
     fn exempts_tmp_path_only_in_tests_and_flags_abbreviations_in_tests() {
         use crate::config::LintConfig;
-        use crate::languages::parse_source;
-        use crate::languages::python::PYTHON;
+        use crate::parsers::parse_source;
+        use crate::parsers::python::PYTHON;
 
         let config = LintConfig::default();
         let py_source = "def test_case(tmp_path):\n    cfg = tmp_path\n    return cfg\n";
@@ -431,11 +432,11 @@ mod tests {
         assert!(py_test_session
             .diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.rule == "abbreviated-identifier"));
+            .any(|diagnostic| diagnostic.rule == "naming/abbreviated-id"));
         assert!(py_prod_session
             .diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.rule == "transition-identifier"
+            .any(|diagnostic| diagnostic.rule == "naming/transition-id"
                 && diagnostic.message.contains("tmp_path")));
     }
 }

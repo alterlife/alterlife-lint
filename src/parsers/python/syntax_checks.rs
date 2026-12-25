@@ -68,8 +68,8 @@ pub(super) fn check_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::python::PYTHON;
+    use crate::parsers::parse_source;
+    use crate::parsers::python::PYTHON;
 
     #[derive(Default)]
     struct PyScan {

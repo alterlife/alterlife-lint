@@ -1,8 +1,8 @@
 use tree_sitter::Node;
 
-use crate::languages::{make_binding_site, BindingSite};
+use crate::parsers::{make_binding_site, BindingSite};
 
-use super::checks::is_test_module;
+use super::syntax_checks::is_test_module;
 
 pub(super) fn is_hoisted_decl(node: Node<'_>) -> bool {
     matches!(
@@ -166,8 +166,8 @@ fn is_private_rust_fn(fn_node: Node<'_>, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::rust::RUST;
+    use crate::parsers::parse_source;
+    use crate::parsers::rust::RUST;
 
     #[test]
     fn collects_local_bindings_skipping_underscores_and_self() {

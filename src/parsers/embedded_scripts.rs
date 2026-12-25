@@ -1,4 +1,4 @@
-use super::{LanguageKind, SourceUnit};
+use super::{ParserKind, SourceUnit};
 
 const SCRIPT_OPEN_PREFIX: &str = "<script";
 const SCRIPT_CLOSE_TAG: &str = "</script>";
@@ -37,7 +37,7 @@ fn extract_astro_frontmatter(source: &str) -> Option<(SourceUnit, usize)> {
     for line in lines {
         if line.trim_end_matches(['\r', '\n']) == "---" {
             let unit = SourceUnit {
-                kind: LanguageKind::TypeScript,
+                kind: ParserKind::TypeScript,
                 code: source[first.len()..offset].to_string(),
                 line_offset: 1,
             };
@@ -98,7 +98,7 @@ fn is_tag_boundary(byte: Option<u8>) -> bool {
     byte.is_some_and(|character| character == b'>' || character.is_ascii_whitespace())
 }
 
-fn resolve_script_tag_kind(open_tag: &str, default_ts: bool) -> Option<LanguageKind> {
+fn resolve_script_tag_kind(open_tag: &str, default_ts: bool) -> Option<ParserKind> {
     if has_html_attribute(open_tag, "src") {
         return None;
     }
@@ -108,9 +108,9 @@ fn resolve_script_tag_kind(open_tag: &str, default_ts: bool) -> Option<LanguageK
         }
     }
     if default_ts || read_html_attribute(open_tag, "lang") == Some("ts") {
-        return Some(LanguageKind::TypeScript);
+        return Some(ParserKind::TypeScript);
     }
-    Some(LanguageKind::JavaScript)
+    Some(ParserKind::JavaScript)
 }
 
 fn has_html_attribute(open_tag: &str, name: &str) -> bool {
@@ -240,10 +240,10 @@ const label = \"</script>\";
 ";
         let units = extract_embedded_units("astro", source);
         assert_eq!(units.len(), 2);
-        assert_eq!(units[0].kind, LanguageKind::TypeScript);
+        assert_eq!(units[0].kind, ParserKind::TypeScript);
         assert_eq!(units[0].line_offset, 1);
         assert!(units[0].code.contains("const title"));
-        assert_eq!(units[1].kind, LanguageKind::TypeScript);
+        assert_eq!(units[1].kind, ParserKind::TypeScript);
         assert_eq!(units[1].line_offset, 6);
         assert!(units[1].code.contains("const rx"));
         assert!(units[1].code.contains("const label"));
@@ -261,7 +261,7 @@ const doubled: number = count * 2;
 ";
         let units = extract_embedded_units("svelte", source);
         assert_eq!(units.len(), 2);
-        assert_eq!(units[0].kind, LanguageKind::JavaScript);
-        assert_eq!(units[1].kind, LanguageKind::TypeScript);
+        assert_eq!(units[0].kind, ParserKind::JavaScript);
+        assert_eq!(units[1].kind, ParserKind::TypeScript);
     }
 }

@@ -19,7 +19,7 @@ fn preserves_toml_overrides_and_defaults_across_cli_profile_and_relative_paths()
 profile = \"standard\"
 
 [rules]
-no-debug-print = \"off\"
+\"hygiene/no-debug-print\" = \"off\"
 
 [naming]
 allow_identifiers = [\"cfg\"]
@@ -62,19 +62,46 @@ export function main(): void {
 }
 
 #[test]
-fn honors_explicit_config_excludes_and_returns_exit_code_two_on_errors() {
-    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-exclude");
+fn honors_ignores_extends_config_overrides_and_custom_file_rules() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-flat");
     let _ = fs::remove_dir_all(&work_dir);
     fs::create_dir_all(work_dir.join("ignored")).unwrap();
+    fs::create_dir_all(work_dir.join("notes")).unwrap();
 
     fs::write(
         work_dir.join("ignored/skip.rs"),
         "pub fn bad_ignored() { unsafe {}; }\n",
     )
     .unwrap();
-
+    fs::write(work_dir.join("notes/draft.txt"), "forbidden_marker\n").unwrap();
+    fs::write(
+        work_dir.join("base.toml"),
+        "\
+extends = [\"preset:strict\"]
+ignores = [\"ignored/**\"]
+",
+    )
+    .unwrap();
     let cfg_path = work_dir.join("custom.toml");
-    fs::write(&cfg_path, "exclude = [\"ignored/**\"]\n").unwrap();
+    fs::write(
+        &cfg_path,
+        "\
+extends = [\"base.toml\"]
+
+[[config]]
+files = [\"notes/**\"]
+rules = { \"text/ascii\" = \"warn\" }
+
+[[custom_rules]]
+id = \"custom/no-marker\"
+match = \"file\"
+severity = \"error\"
+message = \"Marker forbidden\"
+files = [\"notes/*.txt\"]
+pattern = \"forbidden_marker\"
+",
+    )
+    .unwrap();
 
     let lint_out = Command::new(bin_path())
         .args(["lint", "--format", "json", "--config"])
@@ -82,9 +109,37 @@ fn honors_explicit_config_excludes_and_returns_exit_code_two_on_errors() {
         .arg(&work_dir)
         .output()
         .unwrap();
-    assert!(lint_out.status.success());
+    assert_eq!(lint_out.status.code(), Some(1));
     let diagnostics: serde_json::Value = serde_json::from_slice(&lint_out.stdout).unwrap();
-    assert!(diagnostics.as_array().unwrap().is_empty());
+    let entries = diagnostics.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["rule"], "custom/no-marker");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn exits_two_on_unknown_config_keys_unknown_rules_and_missing_paths() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-errors");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let unknown_key = work_dir.join("unknown_key.toml");
+    fs::write(&unknown_key, "bogus_option = true\n").unwrap();
+    let unknown_rule = work_dir.join("unknown_rule.toml");
+    fs::write(&unknown_rule, "[rules]\n\"fake/rule\" = \"error\"\n").unwrap();
+    let unknown_preset = work_dir.join("unknown_preset.toml");
+    fs::write(&unknown_preset, "extends = [\"preset:missing\"]\n").unwrap();
+
+    for bad_config in [unknown_key, unknown_rule, unknown_preset] {
+        let output = Command::new(bin_path())
+            .args(["lint", "--config"])
+            .arg(&bad_config)
+            .arg(&work_dir)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{}", bad_config.display());
+    }
 
     let missing_out = Command::new(bin_path())
         .args(["lint"])
@@ -92,6 +147,121 @@ fn honors_explicit_config_excludes_and_returns_exit_code_two_on_errors() {
         .output()
         .unwrap();
     assert_eq!(missing_out.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn exits_two_on_circular_extends_bad_glob_bad_regex_bad_parser_and_unsupported_match() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-validation");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let cycle_first = work_dir.join("cycle_first.toml");
+    let cycle_second = work_dir.join("cycle_second.toml");
+    fs::write(&cycle_first, "extends = [\"cycle_second.toml\"]\n").unwrap();
+    fs::write(&cycle_second, "extends = [\"cycle_first.toml\"]\n").unwrap();
+
+    let bad_glob = work_dir.join("bad_glob.toml");
+    fs::write(&bad_glob, "ignores = [\"[unclosed\"]\n").unwrap();
+
+    let bad_regex = work_dir.join("bad_regex.toml");
+    fs::write(
+        &bad_regex,
+        "[[custom_rules]]\nid = \"custom/bad\"\nmatch = \"file\"\nseverity = \"error\"\nmessage = \"Bad\"\npattern = \"(unclosed\"\n",
+    )
+    .unwrap();
+
+    let bad_parser = work_dir.join("bad_parser.toml");
+    fs::write(
+        &bad_parser,
+        "[[config]]\nfiles = [\"**/*.foo\"]\nparser = \"cobol\"\n",
+    )
+    .unwrap();
+
+    let bad_match = work_dir.join("bad_match.toml");
+    fs::write(
+        &bad_match,
+        "[[custom_rules]]\nid = \"custom/ast\"\nmatch = \"ast_query\"\nseverity = \"error\"\nmessage = \"Unsupported\"\npattern = \"foo\"\n",
+    )
+    .unwrap();
+
+    for invalid_config in [cycle_first, bad_glob, bad_regex, bad_parser, bad_match] {
+        let output = Command::new(bin_path())
+            .args(["lint", "--config"])
+            .arg(&invalid_config)
+            .arg(&work_dir)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{}",
+            invalid_config.display()
+        );
+    }
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn applies_config_block_precedence_parser_override_and_sibling_rule_isolation() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-precedence");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(work_dir.join("custom")).unwrap();
+
+    fs::write(
+        work_dir.join("custom/script.custom"),
+        "export function tooMany(first: number, second: number, third: number, fourth: number, fifth: number, sixth: number): void { console.log(first); }\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("comments.rs"),
+        "// TODO: later\n// Step 1: fetch batch\npub fn keep_alive() {}\n",
+    )
+    .unwrap();
+
+    let config_path = work_dir.join("precedence.toml");
+    fs::write(
+        &config_path,
+        "\
+[rules]
+\"hygiene/no-todo\" = \"off\"
+\"complexity/max-cyclomatic\" = \"off\"
+
+[[config]]
+files = [\"custom/**\"]
+parser = \"typescript\"
+rules = { \"hygiene/no-debug-print\" = \"error\" }
+
+[[config]]
+files = [\"custom/*.custom\"]
+rules = { \"hygiene/no-debug-print\" = \"off\" }
+",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args(["lint", "--format", "json", "--config"])
+        .arg(&config_path)
+        .arg(&work_dir)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostics = parsed.as_array().unwrap();
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "complexity/max-params"));
+    assert!(diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "hygiene/no-narration-comment"));
+    assert!(!diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "hygiene/no-debug-print"));
+    assert!(!diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic["rule"] == "hygiene/no-todo"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }

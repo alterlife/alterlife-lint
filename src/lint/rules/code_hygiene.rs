@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
-use crate::languages::Analyzer;
 use crate::lint::{AstContext, LintSession, SourcePos};
+use crate::parsers::Analyzer;
 
 /// Checks comment task markers, banner dividers, commented code, suppressions, narration, and density ratio.
 pub fn check_comment(
@@ -17,14 +17,14 @@ pub fn check_comment(
     if !ast_ctx.in_tests && is_suppression_comment(text) {
         session.emit(
             position,
-            "no-suppression",
+            "hygiene/no-suppression",
             "Lint or type suppression comment is disallowed outside tests",
         );
     }
     if is_narration_comment(text) {
         session.emit(
             position,
-            "no-narration-comment",
+            "hygiene/no-narration-comment",
             "Comment narrates process steps or diff history",
         );
     }
@@ -33,20 +33,24 @@ pub fn check_comment(
 fn check_comment_markers(text: &str, position: SourcePos, session: &mut LintSession<'_>) {
     let upper = text.to_ascii_uppercase();
     if contains_marker_word(&upper, "TODO") || contains_marker_word(&upper, "FIXME") {
-        session.emit(position, "no-todo", "TODO/FIXME comment left in source");
+        session.emit(
+            position,
+            "hygiene/no-todo",
+            "TODO/FIXME comment left in source",
+        );
     }
     let trimmed = text.trim_start_matches(['/', '#', '*', ' ']).trim();
     if (trimmed.starts_with("---") || trimmed.starts_with("===")) && trimmed.len() >= 6 {
         session.emit(
             position,
-            "section-divider-comment",
+            "hygiene/section-divider",
             "Section divider comment should be removed",
         );
     }
     if looks_like_commented_code(text) {
         session.emit(
             position,
-            "no-commented-code",
+            "hygiene/no-commented-code",
             "Commented-out code should be deleted",
         );
     }
@@ -73,7 +77,7 @@ pub fn check_comment_ratio(
                 line: 1 + line_offset,
                 column: 1,
             },
-            "max-comment-ratio",
+            "hygiene/max-comment-ratio",
             format!("Comment density is {pct}% ({comment_lines}/{active} lines, max {max_pct}%)"),
         );
     }
@@ -90,7 +94,7 @@ pub fn check_terse_patterns(
         if ast_ctx.analyzer.is_debug_print(node, ast_ctx.bytes) {
             session.emit(
                 position,
-                "no-debug-print",
+                "hygiene/no-debug-print",
                 "Debug print found outside tests",
             );
         } else if ast_ctx.analyzer.is_cli_stdio_print(node, ast_ctx.bytes)
@@ -98,7 +102,7 @@ pub fn check_terse_patterns(
         {
             session.emit(
                 position,
-                "no-debug-print",
+                "hygiene/no-debug-print",
                 "Stdout/stderr print found outside CLI entrypoint",
             );
         }
@@ -106,14 +110,14 @@ pub fn check_terse_patterns(
     if is_else_after_return(node, ast_ctx.analyzer) {
         session.emit(
             position,
-            "no-else-after-return",
+            "hygiene/no-else-after-return",
             "Redundant else branch after early exit",
         );
     }
     if is_redundant_bool_check(node, ast_ctx.bytes) {
         session.emit(
             position,
-            "no-redundant-boolean",
+            "hygiene/no-redundant-boolean",
             "Redundant boolean literal or conditional return",
         );
     }
@@ -345,8 +349,8 @@ mod tests {
     use std::path::Path;
 
     use crate::config::LintConfig;
-    use crate::languages::parse_source;
-    use crate::languages::python::PYTHON;
+    use crate::parsers::parse_source;
+    use crate::parsers::python::PYTHON;
 
     use super::*;
 
@@ -361,7 +365,7 @@ mod tests {
         let source = "x = 1\n".repeat(20);
         check_comment_ratio(&source, 4, 0, &mut session);
         assert_eq!(session.diagnostics.len(), 1);
-        assert_eq!(session.diagnostics[0].rule, "max-comment-ratio");
+        assert_eq!(session.diagnostics[0].rule, "hygiene/max-comment-ratio");
     }
 
     #[test]
@@ -408,16 +412,16 @@ mod tests {
         assert_eq!(
             prod_rules,
             vec![
-                ("no-suppression", 1),
-                ("no-suppression", 2),
-                ("no-narration-comment", 3),
-                ("no-narration-comment", 4),
+                ("hygiene/no-suppression", 1),
+                ("hygiene/no-suppression", 2),
+                ("hygiene/no-narration-comment", 3),
+                ("hygiene/no-narration-comment", 4),
             ]
         );
         assert!(!test_session
             .diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.rule == "no-suppression"));
+            .any(|diagnostic| diagnostic.rule == "hygiene/no-suppression"));
     }
 
     #[test]
@@ -455,7 +459,7 @@ mod tests {
         };
         walk_check(main_tree.root_node(), &main_ctx, &mut main_session);
         assert_eq!(main_session.diagnostics.len(), 1);
-        assert_eq!(main_session.diagnostics[0].rule, "no-debug-print");
+        assert_eq!(main_session.diagnostics[0].rule, "hygiene/no-debug-print");
     }
 
     #[test]
@@ -477,9 +481,9 @@ mod tests {
             .iter()
             .map(|diagnostic| diagnostic.rule.as_str())
             .collect();
-        assert!(rules.contains(&"no-redundant-boolean"));
-        assert!(rules.contains(&"no-else-after-return"));
-        assert!(!rules.contains(&"no-debug-print"));
+        assert!(rules.contains(&"hygiene/no-redundant-boolean"));
+        assert!(rules.contains(&"hygiene/no-else-after-return"));
+        assert!(!rules.contains(&"hygiene/no-debug-print"));
     }
 
     fn walk_check(node: Node<'_>, ast_ctx: &AstContext<'_>, session: &mut LintSession<'_>) {

@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::index::{field_text, node_text, IndexSink};
+use crate::discover::file_index::{field_text, node_text, IndexSink};
 
 const RUST_SYMBOL_KINDS: &[(&str, &str)] = &[
     ("function_item", "function"),
@@ -154,8 +154,8 @@ fn join_rust_path(prefix: &str, suffix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::rust::RUST;
+    use crate::parsers::parse_source;
+    use crate::parsers::rust::RUST;
 
     #[test]
     fn extracts_use_trees_mods_and_top_level_rust_symbols() {
