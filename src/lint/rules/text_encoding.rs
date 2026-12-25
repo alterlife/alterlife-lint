@@ -83,28 +83,104 @@ pub fn check_file_line_limit(content: &str, session: &mut LintSession<'_>) {
     }
 }
 
-fn is_emoji_char(character: char) -> bool {
+fn is_base_emoji(character: char) -> bool {
     let codepoint = character as u32;
+    matches!(codepoint, 0x2600..=0x27BF | 0x1F300..=0x1FAFF)
+}
+
+fn is_regional_indicator(character: char) -> bool {
+    matches!(character as u32, 0x1F1E6..=0x1F1FF)
+}
+
+fn is_doc_symbol(character: char) -> bool {
     matches!(
-        codepoint,
-        0x200D
-            | 0x20E3
-            | 0x2600..=0x27BF
-            | 0xFE00..=0xFE0F
-            | 0x1F1E6..=0x1F1FF
-            | 0x1F300..=0x1FAFF
+        character as u32,
+        0x2190..=0x21FF | 0x2500..=0x257F | 0x2580..=0x259F | 0x25A0..=0x25FF | 0x2800..=0x28FF
     )
 }
 
-fn is_allowed_doc_char(character: char) -> bool {
-    let codepoint = character as u32;
-    if codepoint <= 127 || is_emoji_char(character) {
-        return true;
+fn emoji_atom_len(chars: &[(usize, char)], start: usize) -> usize {
+    let Some(&(_, first)) = chars.get(start) else {
+        return 0;
+    };
+    if is_base_emoji(first) {
+        let mut len = 1;
+        if chars
+            .get(start + 1)
+            .is_some_and(|&(_, next)| next == '\u{FE0F}')
+        {
+            len += 1;
+        }
+        return len;
     }
-    matches!(
-        codepoint,
-        0x2190..=0x21FF | 0x2500..=0x257F | 0x2580..=0x259F | 0x25A0..=0x25FF | 0x2800..=0x28FF
-    )
+    if is_regional_indicator(first)
+        && chars
+            .get(start + 1)
+            .is_some_and(|&(_, next)| is_regional_indicator(next))
+    {
+        return 2;
+    }
+    keycap_len(chars, start, first)
+}
+
+fn keycap_len(chars: &[(usize, char)], start: usize, first: char) -> usize {
+    if !matches!(first, '0'..='9' | '#' | '*') {
+        return 0;
+    }
+    if chars
+        .get(start + 1)
+        .is_some_and(|&(_, next)| next == '\u{20E3}')
+    {
+        return 2;
+    }
+    let has_selector = chars
+        .get(start + 1)
+        .is_some_and(|&(_, next)| next == '\u{FE0F}');
+    let has_keycap = chars
+        .get(start + 2)
+        .is_some_and(|&(_, next)| next == '\u{20E3}');
+    if has_selector && has_keycap {
+        3
+    } else {
+        0
+    }
+}
+
+fn consume_emoji_sequence(chars: &[(usize, char)], start: usize) -> usize {
+    let first_len = emoji_atom_len(chars, start);
+    if first_len == 0 {
+        return 0;
+    }
+    let mut consumed = first_len;
+    while chars
+        .get(start + consumed)
+        .is_some_and(|&(_, next)| next == '\u{200D}')
+    {
+        let chained_len = emoji_atom_len(chars, start + consumed + 1);
+        if chained_len == 0 {
+            break;
+        }
+        consumed += 1 + chained_len;
+    }
+    consumed
+}
+
+fn find_disallowed_char(line: &str, allow_doc_unicode: bool) -> Option<(usize, char)> {
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let mut offset = 0;
+    while let Some(&(column_index, character)) = chars.get(offset) {
+        let emoji_len = consume_emoji_sequence(&chars, offset);
+        if emoji_len > 0 {
+            offset += emoji_len;
+            continue;
+        }
+        if character.is_ascii() || (allow_doc_unicode && is_doc_symbol(character)) {
+            offset += 1;
+            continue;
+        }
+        return Some((column_index, character));
+    }
+    None
 }
 
 fn check_ascii(
@@ -114,14 +190,7 @@ fn check_ascii(
     out: &mut Vec<Diagnostic>,
 ) {
     for (line_index, line) in content.lines().enumerate() {
-        let bad = line.char_indices().find(|&(_, character)| {
-            if allow_doc_unicode {
-                !is_allowed_doc_char(character)
-            } else {
-                !character.is_ascii() && !is_emoji_char(character)
-            }
-        });
-        if let Some((column_index, bad_char)) = bad {
+        if let Some((column_index, bad_char)) = find_disallowed_char(line, allow_doc_unicode) {
             context.emit(
                 line_index + 1,
                 column_index + 1,
@@ -191,13 +260,33 @@ mod tests {
         let mut emoji_out = Vec::new();
         ASCII_RULE.on_event(
             LintEvent::File(FileEvent {
-                content: "let badge = \"\u{1F680} \u{2705} \u{1F1EE}\u{1F1F3}\";\n",
+                content: "let badge = \"\u{1F680} \u{2705} \u{1F1EE}\u{1F1F3} \u{1F469}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3} \u{2764}\u{FE0F}\";\n",
                 path: Path::new("demo.rs"),
             }),
             &rs_context,
             &mut emoji_out,
         );
         assert!(emoji_out.is_empty(), "{emoji_out:?}");
+
+        for bad_sample in [
+            "a\u{200D}b\n",
+            "a\u{FE0F}b\n",
+            "a\u{FE00}b\n",
+            "a\u{20E3}b\n",
+            "a\u{1F1EE}b\n",
+            "\u{1F680}\u{200D}x\n",
+        ] {
+            let mut rejected = Vec::new();
+            ASCII_RULE.on_event(
+                LintEvent::File(FileEvent {
+                    content: bad_sample,
+                    path: Path::new("demo.rs"),
+                }),
+                &rs_context,
+                &mut rejected,
+            );
+            assert_eq!(rejected.len(), 1, "expected reject for {bad_sample:?}");
+        }
     }
 
     #[test]

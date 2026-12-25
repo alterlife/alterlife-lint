@@ -197,7 +197,17 @@ fn exits_two_on_circular_extends_bad_glob_bad_regex_bad_parser_and_unsupported_m
     )
     .unwrap();
 
-    for invalid_config in [cycle_first, bad_glob, bad_regex, bad_parser, bad_match] {
+    let bad_toml = work_dir.join("bad_toml.toml");
+    fs::write(&bad_toml, "rules = [unclosed\n").unwrap();
+
+    for invalid_config in [
+        cycle_first,
+        bad_glob,
+        bad_regex,
+        bad_parser,
+        bad_match,
+        bad_toml,
+    ] {
         let output = Command::new(bin_path())
             .args(["lint", "--config"])
             .arg(&invalid_config)
@@ -290,7 +300,7 @@ fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
     .unwrap();
     fs::write(
         work_dir.join("branch_a.toml"),
-        "extends = [\"shared.toml\"]\n[rules]\n\"hygiene/no-todo\" = \"off\"\n",
+        "extends = [\"shared.toml\"]\n[rules]\n\"hygiene/no-debug-print\" = \"off\"\n",
     )
     .unwrap();
     fs::write(
@@ -306,7 +316,7 @@ fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
     .unwrap();
     fs::write(
         work_dir.join("sample.rs"),
-        "// TODO: check preset reset\npub fn tri(first: i32, second: i32, third: i32) { let _ = (first, second, third); }\n",
+        "pub fn tri(first: i32, second: i32, third: i32) { println!(\"{first}\"); let _ = (second, third); }\n",
     )
     .unwrap();
 
@@ -323,7 +333,7 @@ fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
         .arg(work_dir.join("sample.rs"))
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(0));
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let diagnostics = parsed.as_array().unwrap();
     assert!(
@@ -335,8 +345,8 @@ fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic["rule"] == "hygiene/no-todo"
-                && diagnostic["severity"] == "error"),
+            .any(|diagnostic| diagnostic["rule"] == "hygiene/no-debug-print"
+                && diagnostic["severity"] == "warn"),
         "{diagnostics:?}"
     );
 
@@ -351,7 +361,7 @@ fn decouples_custom_rules_and_respects_top_level_rules_and_test_scope_overrides(
     fs::create_dir_all(work_dir.join("pkg")).unwrap();
 
     fs::write(work_dir.join("notes.csv"), "col\u{2014}val\n").unwrap();
-    fs::write(work_dir.join("off.sql"), "select 1;\n").unwrap();
+    fs::write(work_dir.join("off.sql"), "select '\u{2014}';\n").unwrap();
     fs::write(work_dir.join("pkg/__init__.py"), "import os\n").unwrap();
     let long_test = "pub fn entry() {}\n".repeat(4);
     fs::write(work_dir.join("tests/big.rs"), long_test).unwrap();
@@ -362,21 +372,17 @@ fn decouples_custom_rules_and_respects_top_level_rules_and_test_scope_overrides(
         "\
 [rules]
 \"hygiene/unused-import\" = \"error\"
-
 [limits]
 max_file_lines = 2
-
 [[config]]
 files = [\"tests/big.rs\"]
 test_scope = false
-
 [[custom_rules]]
 id = \"custom/global\"
 match = \"file\"
 severity = \"error\"
 message = \"Global hit\"
 pattern = \"forbidden\"
-
 [[custom_rules]]
 id = \"custom/off\"
 match = \"file\"
@@ -405,24 +411,53 @@ pattern = \"select\"
         }),
         "{diagnostics:?}"
     );
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic["rule"] == "hygiene/unused-import"
-                && diagnostic["path"]
-                    .as_str()
-                    .is_some_and(|path| path.ends_with("__init__.py"))
-        }),
-        "{diagnostics:?}"
-    );
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic["rule"] == "text/max-file-lines"
-                && diagnostic["path"]
-                    .as_str()
-                    .is_some_and(|path| path.ends_with("tests/big.rs"))
-        }),
-        "{diagnostics:?}"
-    );
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "hygiene/unused-import"
+            && diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("__init__.py"))
+    }));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "text/max-file-lines"
+            && diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("tests/big.rs"))
+    }));
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn ignores_catch_all_config_for_builtin_gating_and_honors_allow_doc_unicode() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-unicode-catchall");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(work_dir.join("notes.csv"), "col\u{2014}val\n").unwrap();
+    fs::write(work_dir.join("arrow.txt"), "flow \u{2192} done\n").unwrap();
+
+    let config_path = work_dir.join("config.toml");
+    fs::write(
+        &config_path,
+        "\
+[[config]]
+rules = { \"hygiene/no-todo\" = \"warn\" }
+[[config]]
+files = [\"arrow.txt\"]
+allow_doc_unicode = true
+",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args(["lint", "--format", "json", "--config"])
+        .arg(&config_path)
+        .arg(&work_dir)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(parsed.as_array().unwrap().is_empty(), "{parsed:?}");
 
     let _ = fs::remove_dir_all(&work_dir);
 }

@@ -181,7 +181,7 @@ impl LintConfig {
             in_tests: false,
             code_file_lines: false,
             parser_override: None,
-            matched_any: false,
+            matched_explicit_files: false,
         };
         apply_matching_blocks(&self.preset_blocks, &match_key, &mut state);
         for rule_id in &self.explicit_rule_ids {
@@ -189,11 +189,11 @@ impl LintConfig {
                 state.rules.insert(rule_id.clone(), *severity);
             }
         }
-        state.matched_any = false;
+        state.matched_explicit_files = false;
         apply_matching_blocks(&self.user_config_blocks, &match_key, &mut state);
         let should_lint_builtin = DEFAULT_TEXT_EXTENSIONS.contains(&extension)
             || state.parser_override.is_some()
-            || state.matched_any;
+            || state.matched_explicit_files;
         let check_max_file_lines =
             !state.in_tests && (state.code_file_lines || state.parser_override.is_some());
         ResolvedFileConfig {
@@ -224,7 +224,7 @@ struct BlockEvalState {
     in_tests: bool,
     code_file_lines: bool,
     parser_override: Option<ParserKind>,
-    matched_any: bool,
+    matched_explicit_files: bool,
 }
 
 fn apply_matching_blocks(
@@ -236,7 +236,9 @@ fn apply_matching_blocks(
         if !matches_block_key(block, match_key) {
             continue;
         }
-        state.matched_any = true;
+        if block.files.is_some() {
+            state.matched_explicit_files = true;
+        }
         state.rules.extend(
             block
                 .rules
