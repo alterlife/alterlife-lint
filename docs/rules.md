@@ -1,57 +1,63 @@
 # Lint Rules
 
-See [README.md](../README.md) for supported languages, install, CI, config precedence, and overrides. Exact identifier lists, keyword lists, and path globs live in [code_presets.rs](../src/config/code_presets.rs) and `src/lint/rules/*.rs`.
+Back to [README](../README.md) for install, supported languages, CI, config precedence, and overrides. Each rule links to its `What it does` / `Why is this bad?` / `Example` entry under [`docs/rules/`](rules/).
 
-## 1. Correctness & Safety
+## [Text](rules/text.md)
 
-| Rule | Strict / Standard | In Tests | Why |
-|---|---|---|---|
-| `hygiene/syntax` | `error` / `error` | yes | Syntax errors break Tree-sitter parsing and hide other checks in the file. |
-| `text/ascii` | `error` / `error` | yes | Rejects smart quotes, em-dashes, and confusable non-ASCII glyphs. Allows emoji/symbol/dingbat blocks (`U+2600..=U+27BF`, `U+1F300..=U+1FAFF`), paired flag indicators (`U+1F1E6..=U+1F1FF`), and `U+FE0F`/`U+200D`/`U+20E3` only inside emoji sequences; Markdown (`**/*.md`) also allows arrows, box-drawing, block elements, geometric shapes, and Braille via `allow_doc_unicode`. |
-| `rust/no-unsafe` | `error` / `error` | exempt | `unsafe` bypasses Rust memory and aliasing checks. Keep it out of regular modules or override explicitly. |
-| `rust/no-unwrap` | `error` / `error` | exempt | `.unwrap()` and `.expect(...)` panic on unexpected input instead of returning an error. |
-| `hygiene/no-suppression` | `error` / `error` | exempt | Inline suppressions (`#[allow(...)]`, `@ts-ignore`, `# noqa`) silence warnings on that line for future edits. Configure exceptions in `alterlife-lint.toml` instead. |
-| `hygiene/no-swallowed-error` | `error` / `warn` | exempt | Discarded `.ok();`, empty `catch {}`, and `except ...: pass` drop the failure instead of handling or propagating it. |
-| `hygiene/no-todo` | `error` / `error` | yes | `TODO`/`FIXME` comments have no owner or tracking state. Track follow-up work in issues instead. |
-| `hygiene/section-divider` | `error` / `error` | yes | Flags `---`/`===` separator comments. Use blank lines, functions, or modules to group code. |
-
-## 2. Control Flow, Dead Code & Size
-
-Defaults are set under `[limits]`. Raise a limit when code is genuinely flat (such as a match table or CLI parser) instead of adding single-caller wrappers or generic options structs.
-
-| Rule | Strict / Standard | Default | In Tests | Why |
+| Rule | Strict / Standard | Default | In Tests | Summary |
 |---|---|---|---|---|
-| `text/max-file-lines` | `error` / `warn` | `500` non-blank | exempt | Large files mix unrelated code and slow down locating what changed. |
-| `complexity/max-function-lines` | `error` / `warn` | `75` active body | yes | Long functions mix unrelated steps; split out cohesive sub-tasks when present. |
-| `complexity/max-statements` | `error` / `warn` | `30` statements | yes | Many statements in one body usually combine several sequential phases. |
-| `complexity/max-cyclomatic` | `error` / `warn` | `10` branches + 1 | yes | Each branch adds another execution path to trace and test. |
-| `complexity/max-cognitive` | `error` / `warn` | `15` | yes | Weights nested branches and operator switches (`&&`/`||`) higher than flat `if`/`else if` chains. Early returns lower nesting. |
-| `complexity/max-nesting` | `error` / `warn` | `3` levels | yes | Deep indentation requires tracking several active conditions at once. |
-| `complexity/max-params` | `error` / `warn` | `5` params | yes | Long positional argument lists increase swapped-argument bugs; group related fields into a domain type. |
-| `complexity/max-returns` | `error` / `warn` | `4` returns | yes | Many exits make cleanup and invariant checks easy to miss on edits. |
-| `complexity/max-chain-depth` | `error` / `warn` | `5` calls | yes | Deep method chains obscure intermediate types and which call failed in a stack trace. |
-| `hygiene/max-comment-ratio` | `error` / `warn` | `15%` (>= 20 lines) | exempt | High comment ratios often explain unclear code and go stale after edits. |
-| `hygiene/no-else-after-return` | `error` / `warn` | -- | yes | An `else` after an early exit adds unnecessary indentation. |
-| `hygiene/no-redundant-boolean` | `error` / `warn` | -- | yes | Use `flag` or `!flag` instead of comparing against `true` or `false`. |
-| `hygiene/no-commented-code` | `error` / `warn` | -- | yes | Delete dead code instead of commenting it out; git keeps removed lines. |
-| `hygiene/no-narration-comment` | `error` / `warn` | -- | yes | Flags `// Step 1:` and diff-history phrases (`changed to`, `per review`) that duplicate code order or PR history. |
-| `hygiene/no-debug-print` | `error` / `warn` | -- | exempt | Leftover `dbg!`, `println!`, `console.log`, and `print()` pollute stdout/logs outside CLI entrypoints. |
-| `hygiene/unreachable-code` | `error` / `warn` | -- | yes | Statements after an unconditional exit never run. |
-| `hygiene/unused-local` | `error` / `warn` | -- | yes | Unused locals and parameters indicate dead code or ignored inputs. |
-| `hygiene/unused-import` | `error` / `warn` | -- | yes | Unused imports add unnecessary dependencies. Off by default in `**/__init__.py` and embedded scripts; Rust imports are checked by `rustc`. |
-| `hygiene/unused-private-fn` | `error` / `warn` | -- | exempt | Unreferenced private functions are dead code that still gets read and updated during refactors. |
+| [`text/ascii`](rules/text.md#textascii) | `error` / `error` | -- | enforced | ASCII plus valid emoji sequences (`allow_doc_unicode` adds doc symbols) |
+| [`text/max-file-lines`](rules/text.md#textmax-file-lines) | `error` / `warn` | `500` non-blank | exempt | Non-blank lines per code file |
 
-## 3. Naming
+## [Rust](rules/rust.md)
 
-Exact word lists live in [identifier_naming.rs](../src/lint/rules/identifier_naming.rs). Allowlist repo-wide conventions under `[naming]`.
+| Rule | Strict / Standard | Default | In Tests | Summary |
+|---|---|---|---|---|
+| [`rust/no-unsafe`](rules/rust.md#rustno-unsafe) | `error` / `error` | -- | exempt | `unsafe` blocks and functions |
+| [`rust/no-unwrap`](rules/rust.md#rustno-unwrap) | `error` / `error` | -- | exempt | `.unwrap()` and `.expect(...)` calls |
 
-| Rule | Strict / Standard | In Tests | Why |
-|---|---|---|---|
-| `naming/vague-function` | `error` / `warn` | exempt | Names like `handle`, `process`, and `manage` do not state what the function does. |
-| `naming/boolean-predicate` | `error` / `warn` | exempt | Predicate prefixes (`is_*`, `has_*`, `can_*`) clarify boolean return values at call sites. |
-| `naming/ticket-test` | `error` / `warn` | tests only | Names like `test_issue_123` omit which behavior failed. |
-| `naming/transition-id` | `error` / `error` | yes | Prefixes like `old_`, `v2_`, `temp_`, and `legacy_` leave temporary migrations in place. `tmp_path` is exempt in Python tests. |
-| `naming/gof-pattern` | `error` / `error` | yes | Suffixes like `Factory`, `Strategy`, `Adapter`, `Manager`, and `Helper` name patterns instead of the domain role. |
-| `naming/vague-id` | `error` / `warn` | yes | Names like `data`, `result`, `item`, and `tmp` do not describe the value held. |
-| `naming/abbreviated-id` | `error` / `warn` | yes | Truncated names (`cfg`, `ctx`, `diag`, `cons`) are ambiguous out of context and split search results (`err` vs `error`). |
-| `naming/single-letter-id` | `error` / `warn` | yes | Flags one-letter bindings outside `for` loops (other than `_`). Spell out the noun so lines read standalone. |
+## [Complexity](rules/complexity.md)
+
+| Rule | Strict / Standard | Default | In Tests | Summary |
+|---|---|---|---|---|
+| [`complexity/max-function-lines`](rules/complexity.md#complexitymax-function-lines) | `error` / `warn` | `75` active body | enforced | Non-blank, non-comment lines per function body |
+| [`complexity/max-statements`](rules/complexity.md#complexitymax-statements) | `error` / `warn` | `30` statements | enforced | Statement nodes per function body |
+| [`complexity/max-cyclomatic`](rules/complexity.md#complexitymax-cyclomatic) | `error` / `warn` | `10` | enforced | Decision branches + 1 per function |
+| [`complexity/max-cognitive`](rules/complexity.md#complexitymax-cognitive) | `error` / `warn` | `15` | enforced | Nesting-weighted branch complexity |
+| [`complexity/max-nesting`](rules/complexity.md#complexitymax-nesting) | `error` / `warn` | `3` levels | enforced | Maximum nested control-flow depth |
+| [`complexity/max-params`](rules/complexity.md#complexitymax-params) | `error` / `warn` | `5` params | enforced | Parameters per function (excludes `self`/`cls`) |
+| [`complexity/max-returns`](rules/complexity.md#complexitymax-returns) | `error` / `warn` | `4` returns | enforced | Explicit `return` nodes per function |
+| [`complexity/max-chain-depth`](rules/complexity.md#complexitymax-chain-depth) | `error` / `warn` | `5` calls | enforced | Consecutive chained method calls |
+
+## [Hygiene](rules/hygiene.md)
+
+| Rule | Strict / Standard | Default | In Tests | Summary |
+|---|---|---|---|---|
+| [`hygiene/syntax`](rules/hygiene.md#hygienesyntax) | `error` / `error` | -- | enforced | Tree-sitter parse errors |
+| [`hygiene/no-suppression`](rules/hygiene.md#hygieneno-suppression) | `error` / `error` | -- | exempt | Inline lint/type suppressions |
+| [`hygiene/no-swallowed-error`](rules/hygiene.md#hygieneno-swallowed-error) | `error` / `warn` | -- | exempt | Discarded `.ok();`, empty `catch {}`, `except: pass` |
+| [`hygiene/no-todo`](rules/hygiene.md#hygieneno-todo) | `error` / `error` | -- | enforced | `TODO` and `FIXME` comment markers |
+| [`hygiene/section-divider`](rules/hygiene.md#hygienesection-divider) | `error` / `error` | -- | enforced | `---` and `===` divider comments |
+| [`hygiene/max-comment-ratio`](rules/hygiene.md#hygienemax-comment-ratio) | `error` / `warn` | `15%` (>= 20 lines) | exempt | Comment lines as share of non-blank lines |
+| [`hygiene/no-else-after-return`](rules/hygiene.md#hygieneno-else-after-return) | `error` / `warn` | -- | enforced | `else` branch after an unconditional exit |
+| [`hygiene/no-redundant-boolean`](rules/hygiene.md#hygieneno-redundant-boolean) | `error` / `warn` | -- | enforced | Direct comparisons to `true` or `false` |
+| [`hygiene/no-commented-code`](rules/hygiene.md#hygieneno-commented-code) | `error` / `warn` | -- | enforced | Commented-out code snippets |
+| [`hygiene/no-narration-comment`](rules/hygiene.md#hygieneno-narration-comment) | `error` / `warn` | -- | enforced | Step-narration and diff-history comments |
+| [`hygiene/no-debug-print`](rules/hygiene.md#hygieneno-debug-print) | `error` / `warn` | -- | exempt | `dbg!`, `println!`/`eprintln!`, `console.*`, `print()` outside entrypoints |
+| [`hygiene/unreachable-code`](rules/hygiene.md#hygieneunreachable-code) | `error` / `warn` | -- | enforced | Statements after an unconditional exit |
+| [`hygiene/unused-local`](rules/hygiene.md#hygieneunused-local) | `error` / `warn` | -- | enforced | Unread local bindings and non-`_` parameters |
+| [`hygiene/unused-import`](rules/hygiene.md#hygieneunused-import) | `error` / `warn` | -- | enforced | Unused JS/TS and Python imports |
+| [`hygiene/unused-private-fn`](rules/hygiene.md#hygieneunused-private-fn) | `error` / `warn` | -- | exempt | Unreferenced file-private functions |
+
+## [Naming](rules/naming.md)
+
+| Rule | Strict / Standard | Default | In Tests | Summary |
+|---|---|---|---|---|
+| [`naming/vague-function`](rules/naming.md#namingvague-function) | `error` / `warn` | -- | exempt | Generic filler function verbs (`handle*`, `process*`, ...) |
+| [`naming/boolean-predicate`](rules/naming.md#namingboolean-predicate) | `error` / `warn` | -- | exempt | Boolean functions missing predicate prefixes |
+| [`naming/ticket-test`](rules/naming.md#namingticket-test) | `error` / `warn` | -- | only in tests | Test names referencing issue, bug, PR, or ticket IDs |
+| [`naming/transition-id`](rules/naming.md#namingtransition-id) | `error` / `error` | -- | enforced | Migration/patch prefixes (`old_`, `v2_`, `legacy_`, ...) |
+| [`naming/gof-pattern`](rules/naming.md#naminggof-pattern) | `error` / `error` | -- | enforced | Suffixes `Factory`, `Strategy`, `Adapter`, `Manager`, `Helper` |
+| [`naming/vague-id`](rules/naming.md#namingvague-id) | `error` / `warn` | -- | enforced | Placeholder names (`data`, `result`, `item`, `tmp`, ...) |
+| [`naming/abbreviated-id`](rules/naming.md#namingabbreviated-id) | `error` / `warn` | -- | enforced | Truncated stems (`cfg`, `ctx`, `diag`, `err`, ...) |
+| [`naming/single-letter-id`](rules/naming.md#namingsingle-letter-id) | `error` / `warn` | -- | enforced | One-letter bindings outside `for` loops (except `_`) |

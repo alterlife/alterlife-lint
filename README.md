@@ -89,7 +89,7 @@ Pin both the action ref and `version` tag for repeatable CI builds.
 
 `lint` auto-discovers `alterlife-lint.toml` in ancestor directories or reads `--config`. Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
 
-Override rules or allowlist repo conventions in `alterlife-lint.toml`:
+Override rules or allowlist repo conventions in `alterlife-lint.toml` (full rule list and details in [docs/rules.md](docs/rules.md)):
 
 ```toml
 extends = ["preset:strict"]
