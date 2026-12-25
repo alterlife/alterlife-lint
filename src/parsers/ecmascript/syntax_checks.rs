@@ -39,95 +39,38 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
         .is_some_and(|target| target.id() == node.id())
 }
 
-pub(super) fn is_debug_print(node: Node<'_>, bytes: &[u8]) -> bool {
-    node.kind() == "call_expression"
-        && matches!(
-            node.child_by_field_name("function")
-                .and_then(|fn_node| fn_node.utf8_text(bytes).ok()),
-            Some("console.log" | "console.warn" | "console.debug" | "console.info")
-        )
-}
-
-pub(super) fn check_swallowed_error(node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
-    if node.kind() != "catch_clause" {
-        return None;
-    }
-    let body = node.child_by_field_name("body")?;
-    let mut cursor = body.walk();
-    let has_stmt = body
-        .named_children(&mut cursor)
-        .any(|child| child.kind() != "comment");
-    (!has_stmt).then_some("Empty catch block swallows error")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parsers::ecmascript::JAVASCRIPT;
     use crate::parsers::parse_source;
 
-    #[derive(Default)]
-    struct ScriptScan {
-        arrows: Vec<String>,
-        bindings: Vec<String>,
-        prints: usize,
-    }
-
-    fn scan(node: Node<'_>, bytes: &[u8], out: &mut ScriptScan) {
-        if node.kind() == "arrow_function" {
-            if let Some(name) = resolve_function_name(node) {
-                out.arrows.push(name.utf8_text(bytes).unwrap().to_string());
-            }
-        }
-        if node.kind() == "identifier"
-            && node
-                .parent()
-                .is_some_and(|parent| is_binding_identifier(node, parent))
-        {
-            out.bindings
-                .push(node.utf8_text(bytes).unwrap().to_string());
-        }
-        out.prints += usize::from(is_debug_print(node, bytes));
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            scan(child, bytes, out);
-        }
-    }
-
     #[test]
-    fn resolves_arrow_names_bindings_and_console_log() {
-        let source = "const computeSum = x => { console.log(x); return x + 1; };\n";
-        let tree = parse_source(&JAVASCRIPT, source).unwrap();
-        let mut found = ScriptScan::default();
-        scan(tree.root_node(), source.as_bytes(), &mut found);
-
-        assert_eq!(found.arrows, vec!["computeSum"]);
-        assert!(found.bindings.contains(&"computeSum".to_string()));
-        assert!(found.bindings.contains(&"x".to_string()));
-        assert_eq!(found.prints, 1);
-    }
-
-    #[test]
-    fn flags_empty_and_comment_only_catch_blocks_and_warn_info_prints() {
-        let source = "\
-function f() {
-  try { console.warn(1); } catch {}
-  try { console.info(2); } catch (err) { /* ignore */ }
-  try { console.debug(3); } catch (err) { throw err; }
-}
-";
+    fn resolves_arrow_names_and_bindings() {
+        let source = "const computeSum = value => value + 1;\n";
         let tree = parse_source(&JAVASCRIPT, source).unwrap();
         let bytes = source.as_bytes();
-        let mut swallowed = 0usize;
-        let mut prints = 0usize;
+        let mut arrows = Vec::new();
+        let mut bindings = Vec::new();
         let mut stack = vec![tree.root_node()];
         while let Some(node) = stack.pop() {
-            swallowed += usize::from(check_swallowed_error(node, bytes).is_some());
-            prints += usize::from(is_debug_print(node, bytes));
+            if node.kind() == "arrow_function" {
+                if let Some(name) = resolve_function_name(node) {
+                    arrows.push(name.utf8_text(bytes).unwrap().to_string());
+                }
+            }
+            if node.kind() == "identifier"
+                && node
+                    .parent()
+                    .is_some_and(|parent| is_binding_identifier(node, parent))
+            {
+                bindings.push(node.utf8_text(bytes).unwrap().to_string());
+            }
             let mut cursor = node.walk();
             stack.extend(node.children(&mut cursor));
         }
-        assert_eq!(swallowed, 2);
-        assert_eq!(prints, 3);
+        assert_eq!(arrows, vec!["computeSum"]);
+        assert!(bindings.contains(&"computeSum".to_string()));
+        assert!(bindings.contains(&"value".to_string()));
     }
 }

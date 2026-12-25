@@ -19,7 +19,7 @@ fn preserves_toml_overrides_and_defaults_across_cli_profile_and_relative_paths()
 profile = \"standard\"
 
 [rules]
-\"hygiene/no-debug-print\" = \"off\"
+\"hygiene/no-narration-comment\" = \"off\"
 
 [naming]
 allow_identifiers = [\"cfg\"]
@@ -30,6 +30,7 @@ allow_identifiers = [\"cfg\"]
     fs::write(
         nested_dir.join("entry.ts"),
         "\
+// Step 1: define config
 export function main(): void {
   const cfg = 1;
   console.log(cfg);
@@ -70,7 +71,7 @@ fn honors_ignores_extends_config_overrides_and_custom_file_rules() {
 
     fs::write(
         work_dir.join("ignored/skip.rs"),
-        "pub fn bad_ignored() { unsafe {}; }\n",
+        "// TODO: ignored\npub fn keep_alive() {}\n",
     )
     .unwrap();
     fs::write(
@@ -233,7 +234,7 @@ fn applies_config_block_precedence_parser_override_and_sibling_rule_isolation() 
 
     fs::write(
         work_dir.join("custom/script.custom"),
-        "export function tooMany(first: number, second: number, third: number, fourth: number, fifth: number, sixth: number): void { console.log(first); }\n",
+        "// Step 1: check override\nexport function tooMany(first: number, second: number, third: number, fourth: number, fifth: number, sixth: number): void {}\n",
     )
     .unwrap();
     fs::write(
@@ -253,11 +254,11 @@ fn applies_config_block_precedence_parser_override_and_sibling_rule_isolation() 
 [[config]]
 files = [\"custom/**\"]
 parser = \"typescript\"
-rules = { \"hygiene/no-debug-print\" = \"error\" }
+rules = { \"hygiene/no-narration-comment\" = \"error\" }
 
 [[config]]
 files = [\"custom/*.custom\"]
-rules = { \"hygiene/no-debug-print\" = \"off\" }
+rules = { \"hygiene/no-narration-comment\" = \"off\" }
 ",
     )
     .unwrap();
@@ -274,12 +275,18 @@ rules = { \"hygiene/no-debug-print\" = \"off\" }
     assert!(diagnostics
         .iter()
         .any(|diagnostic| diagnostic["rule"] == "complexity/max-params"));
-    assert!(diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic["rule"] == "hygiene/no-narration-comment"));
-    assert!(!diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic["rule"] == "hygiene/no-debug-print"));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "hygiene/no-narration-comment"
+            && diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("comments.rs"))
+    }));
+    assert!(!diagnostics.iter().any(|diagnostic| {
+        diagnostic["rule"] == "hygiene/no-narration-comment"
+            && diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("script.custom"))
+    }));
     assert!(!diagnostics
         .iter()
         .any(|diagnostic| diagnostic["rule"] == "hygiene/no-todo"));
@@ -295,12 +302,12 @@ fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
 
     fs::write(
         work_dir.join("shared.toml"),
-        "[limits]\nmax_params = 2\nmax_returns = 1\n",
+        "[limits]\nmax_params = 2\nmax_nesting = 2\n",
     )
     .unwrap();
     fs::write(
         work_dir.join("branch_a.toml"),
-        "extends = [\"shared.toml\"]\n[rules]\n\"hygiene/no-debug-print\" = \"off\"\n",
+        "extends = [\"shared.toml\"]\n[rules]\n\"hygiene/no-narration-comment\" = \"off\"\n",
     )
     .unwrap();
     fs::write(
@@ -316,7 +323,7 @@ fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
     .unwrap();
     fs::write(
         work_dir.join("sample.rs"),
-        "pub fn tri(first: i32, second: i32, third: i32) { println!(\"{first}\"); let _ = (second, third); }\n",
+        "// Step 1: test preset reset\npub fn tri(first: i32, second: i32, third: i32) { let _ = (first, second, third); }\n",
     )
     .unwrap();
 
@@ -343,10 +350,10 @@ fn supports_diamond_extends_partial_limits_and_preset_explicit_reset() {
         "{diagnostics:?}"
     );
     assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic["rule"] == "hygiene/no-debug-print"
-                && diagnostic["severity"] == "warn"),
+        diagnostics.iter().any(
+            |diagnostic| diagnostic["rule"] == "hygiene/no-narration-comment"
+                && diagnostic["severity"] == "warn"
+        ),
         "{diagnostics:?}"
     );
 
@@ -358,11 +365,15 @@ fn decouples_custom_rules_and_respects_top_level_rules_and_test_scope_overrides(
     let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-decouple");
     let _ = fs::remove_dir_all(&work_dir);
     fs::create_dir_all(work_dir.join("tests")).unwrap();
-    fs::create_dir_all(work_dir.join("pkg")).unwrap();
+    fs::create_dir_all(work_dir.join("pages")).unwrap();
 
     fs::write(work_dir.join("notes.csv"), "col\u{2014}val\n").unwrap();
     fs::write(work_dir.join("off.sql"), "select '\u{2014}';\n").unwrap();
-    fs::write(work_dir.join("pkg/__init__.py"), "import os\n").unwrap();
+    fs::write(
+        work_dir.join("pages/index.astro"),
+        "---\nfunction unusedPageHelper() {}\n---\n",
+    )
+    .unwrap();
     let long_test = "pub fn entry() {}\n".repeat(4);
     fs::write(work_dir.join("tests/big.rs"), long_test).unwrap();
 
@@ -371,7 +382,7 @@ fn decouples_custom_rules_and_respects_top_level_rules_and_test_scope_overrides(
         &config_path,
         "\
 [rules]
-\"hygiene/unused-import\" = \"error\"
+\"hygiene/unused-private-fn\" = \"error\"
 [limits]
 max_file_lines = 2
 [[config]]
@@ -412,10 +423,10 @@ pattern = \"select\"
         "{diagnostics:?}"
     );
     assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic["rule"] == "hygiene/unused-import"
+        diagnostic["rule"] == "hygiene/unused-private-fn"
             && diagnostic["path"]
                 .as_str()
-                .is_some_and(|path| path.ends_with("__init__.py"))
+                .is_some_and(|path| path.ends_with("index.astro"))
     }));
     assert!(diagnostics.iter().any(|diagnostic| {
         diagnostic["rule"] == "text/max-file-lines"

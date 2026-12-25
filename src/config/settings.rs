@@ -10,9 +10,6 @@ pub struct LimitsConfig {
     pub max_cognitive_complexity: usize,
     pub max_nesting: usize,
     pub max_params: usize,
-    pub max_returns: usize,
-    pub max_chain_depth: usize,
-    pub max_comment_pct: usize,
 }
 
 impl Default for LimitsConfig {
@@ -25,9 +22,6 @@ impl Default for LimitsConfig {
             max_cognitive_complexity: 15,
             max_nesting: 3,
             max_params: 5,
-            max_returns: 4,
-            max_chain_depth: 5,
-            max_comment_pct: 15,
         }
     }
 }
@@ -42,9 +36,6 @@ pub struct PartialLimitsConfig {
     max_cognitive_complexity: Option<usize>,
     max_nesting: Option<usize>,
     max_params: Option<usize>,
-    max_returns: Option<usize>,
-    max_chain_depth: Option<usize>,
-    max_comment_pct: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -66,9 +57,6 @@ pub fn merge_limits_config(target: &mut LimitsConfig, incoming: PartialLimitsCon
         .unwrap_or(target.max_cognitive_complexity);
     target.max_nesting = incoming.max_nesting.unwrap_or(target.max_nesting);
     target.max_params = incoming.max_params.unwrap_or(target.max_params);
-    target.max_returns = incoming.max_returns.unwrap_or(target.max_returns);
-    target.max_chain_depth = incoming.max_chain_depth.unwrap_or(target.max_chain_depth);
-    target.max_comment_pct = incoming.max_comment_pct.unwrap_or(target.max_comment_pct);
 }
 
 pub fn merge_naming_config(target: &mut NamingConfig, incoming: NamingConfig) {

@@ -1,9 +1,7 @@
 mod bool_return;
-mod chains;
 mod ref_scan;
 pub mod rule_registry;
 pub mod rules;
-mod scope;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -149,7 +147,6 @@ fn lint_file(
         config,
         file_config: &resolved,
         path,
-        parser: None,
         analyzer: None,
         in_tests: resolved.in_tests,
     };
@@ -213,7 +210,6 @@ fn lint_source_unit(
         config: file_context.config,
         file_config: file_context.file_config,
         path: file_context.path,
-        parser: Some(unit.kind),
         analyzer: Some(analyzer),
         in_tests: file_context.in_tests,
     };
@@ -229,25 +225,16 @@ fn lint_source_unit(
         }
     }
     let bytes = unit.code.as_bytes();
-    let mut comment_lines = 0usize;
     let walk_env = WalkEnv {
         bytes,
         line_offset: unit.line_offset,
         registry,
     };
-    walk_ast(
-        root,
-        &base_context,
-        &walk_env,
-        diagnostics,
-        &mut comment_lines,
-    );
+    walk_ast(root, &base_context, &walk_env, diagnostics);
     let exit_unit = UnitEvent {
         root,
-        code: &unit.code,
         bytes,
         line_offset: unit.line_offset,
-        comment_lines,
     };
     registry.dispatch_unit_exit(exit_unit, &base_context, diagnostics);
 }
@@ -257,7 +244,6 @@ fn walk_ast(
     context: &RuleContext<'_>,
     walk_env: &WalkEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
-    comment_lines: &mut usize,
 ) {
     let Some(analyzer) = context.analyzer else {
         return;
@@ -266,12 +252,10 @@ fn walk_ast(
         config: context.config,
         file_config: context.file_config,
         path: context.path,
-        parser: context.parser,
         analyzer: context.analyzer,
         in_tests: context.in_tests || analyzer.is_test_module(node, walk_env.bytes),
     };
     if is_comment_kind(node.kind()) {
-        *comment_lines += node.end_position().row - node.start_position().row + 1;
         walk_env.registry.dispatch_node_enter(
             NodeEvent {
                 selector: NodeSelector::Comment,
@@ -287,7 +271,7 @@ fn walk_ast(
     dispatch_non_comment(node, walk_env, &scoped_context, diagnostics);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_ast(child, &scoped_context, walk_env, diagnostics, comment_lines);
+        walk_ast(child, &scoped_context, walk_env, diagnostics);
     }
 }
 
@@ -314,9 +298,6 @@ fn dispatch_non_comment(
         );
     };
     emit_selector(NodeSelector::AnyNode, diagnostics);
-    if syntax.is_block(node.kind()) {
-        emit_selector(NodeSelector::Block, diagnostics);
-    }
     if syntax.is_function(node.kind()) {
         emit_selector(NodeSelector::Function, diagnostics);
     }

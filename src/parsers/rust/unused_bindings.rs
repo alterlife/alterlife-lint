@@ -4,44 +4,12 @@ use crate::parsers::{make_binding_site, BindingSite};
 
 use super::syntax_checks::is_test_module;
 
-pub(super) fn is_hoisted_decl(node: Node<'_>) -> bool {
-    matches!(
-        node.kind(),
-        "function_item"
-            | "struct_item"
-            | "enum_item"
-            | "trait_item"
-            | "type_item"
-            | "const_item"
-            | "use_declaration"
-    )
-}
-
 pub(super) fn is_non_value_ref(node: Node<'_>, parent: Node<'_>) -> bool {
     matches!(parent.kind(), "field_expression" | "assignment_expression")
         && parent
             .child_by_field_name("field")
             .or_else(|| parent.child_by_field_name("left"))
             .is_some_and(|target| target.id() == node.id())
-}
-
-pub(super) fn collect_fn_param_bindings(fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-    let mut out = Vec::new();
-    if let Some(params) = fn_node.child_by_field_name("parameters") {
-        collect_param_bindings(params, bytes, &mut out);
-    }
-    out
-}
-
-pub(super) fn collect_decl_bindings(node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-    if node.kind() != "let_declaration" {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    if let Some(pattern) = node.child_by_field_name("pattern") {
-        push_pattern_bindings(pattern, bytes, &mut out);
-    }
-    out
 }
 
 pub(super) fn collect_private_functions(root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
@@ -58,60 +26,6 @@ fn has_visibility_modifier(node: Node<'_>) -> bool {
         }
     }
     false
-}
-
-fn collect_param_bindings(params: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let mut cursor = params.walk();
-    for child in params.named_children(&mut cursor) {
-        if child.kind() == "self_parameter" {
-            continue;
-        }
-        let pattern = if child.kind() == "parameter" {
-            child.child_by_field_name("pattern")
-        } else {
-            Some(child)
-        };
-        if let Some(pattern_node) = pattern {
-            push_pattern_bindings(pattern_node, bytes, out);
-        }
-    }
-}
-
-fn push_pattern_bindings(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    match pattern.kind() {
-        "identifier" => push_identifier_binding(pattern, bytes, out),
-        "mut_pattern" | "tuple_pattern" | "reference_pattern" | "ref_pattern" => {
-            push_nested_pattern_bindings(pattern, None, bytes, out);
-        }
-        "tuple_struct_pattern" => {
-            let type_id = pattern.child_by_field_name("type").map(|node| node.id());
-            push_nested_pattern_bindings(pattern, type_id, bytes, out);
-        }
-        _ => {}
-    }
-}
-
-fn push_identifier_binding(pattern: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
-    let Some(site) = make_binding_site(pattern, bytes) else {
-        return;
-    };
-    if !site.name.starts_with('_') {
-        out.push(site);
-    }
-}
-
-fn push_nested_pattern_bindings(
-    pattern: Node<'_>,
-    skip_id: Option<usize>,
-    bytes: &[u8],
-    out: &mut Vec<BindingSite>,
-) {
-    let mut cursor = pattern.walk();
-    for child in pattern.named_children(&mut cursor) {
-        if child.kind() != "mutable_specifier" && Some(child.id()) != skip_id {
-            push_pattern_bindings(child, bytes, out);
-        }
-    }
 }
 
 fn collect_module_fns(container: Node<'_>, bytes: &[u8], out: &mut Vec<BindingSite>) {
@@ -170,63 +84,16 @@ mod tests {
     use crate::parsers::rust::RUST;
 
     #[test]
-    fn collects_local_bindings_skipping_underscores_and_self() {
+    fn collects_private_rust_functions_skipping_public_and_test_fns() {
         let source = "\
-impl Engine {
-    fn step(&self, active: i32, _ignored: i32) {
-        let mut local_x = active;
-        let _discard = local_x;
-    }
-}
 fn dead_helper() {}
+#[test]
+fn unit_check() {}
 pub fn exposed() {}
 ";
         let tree = parse_source(&RUST, source).unwrap();
-        let root = tree.root_node();
-        let bytes = source.as_bytes();
-
-        let priv_fns = collect_private_functions(root, bytes);
+        let priv_fns = collect_private_functions(tree.root_node(), source.as_bytes());
         let names: Vec<&str> = priv_fns.iter().map(|site| site.name.as_str()).collect();
         assert_eq!(names, vec!["dead_helper"]);
-
-        let fn_node = find_fn(root, "step", bytes).unwrap();
-        let params = collect_fn_param_bindings(fn_node, bytes);
-        assert_eq!(params[0].name, "active");
-        let decl_names: Vec<String> = find_lets(fn_node)
-            .into_iter()
-            .flat_map(|declaration| collect_decl_bindings(declaration, bytes))
-            .map(|site| site.name)
-            .collect();
-        assert_eq!(decl_names, vec!["local_x"]);
-    }
-
-    fn find_lets<'a>(node: Node<'a>) -> Vec<Node<'a>> {
-        let mut out = Vec::new();
-        if node.kind() == "let_declaration" {
-            out.push(node);
-        }
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            out.extend(find_lets(child));
-        }
-        out
-    }
-
-    fn find_fn<'a>(node: Node<'a>, target: &str, bytes: &[u8]) -> Option<Node<'a>> {
-        if node.kind() == "function_item"
-            && node
-                .child_by_field_name("name")
-                .and_then(|name_node| name_node.utf8_text(bytes).ok())
-                == Some(target)
-        {
-            return Some(node);
-        }
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if let Some(found) = find_fn(child, target, bytes) {
-                return Some(found);
-            }
-        }
-        None
     }
 }

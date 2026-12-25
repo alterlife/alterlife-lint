@@ -1,6 +1,4 @@
-use crate::lint::rule_registry::{
-    LintEvent, Rule, RuleContext, RuleMeta, Subscriptions, TargetScope,
-};
+use crate::lint::rule_registry::{LintEvent, Rule, RuleContext, RuleMeta, Subscriptions};
 use crate::lint::{Diagnostic, LintSession, SourcePos};
 
 const ASCII_IDS: &[&str] = &["text/ascii"];
@@ -15,7 +13,6 @@ impl Rule for AsciiRule {
     fn meta(&self) -> RuleMeta {
         RuleMeta {
             rule_ids: ASCII_IDS,
-            applies_to: TargetScope::AnyFile,
             skip_in_test_scope: false,
         }
     }
@@ -42,7 +39,6 @@ impl Rule for MaxFileLinesRule {
     fn meta(&self) -> RuleMeta {
         RuleMeta {
             rule_ids: MAX_FILE_LINES_IDS,
-            applies_to: TargetScope::AnyFile,
             skip_in_test_scope: true,
         }
     }
@@ -219,7 +215,6 @@ mod tests {
             config: &config,
             file_config: &md_resolved,
             path: Path::new("README.md"),
-            parser: None,
             analyzer: None,
             in_tests: false,
         };
@@ -241,7 +236,6 @@ mod tests {
             config: &config,
             file_config: &rs_resolved,
             path: Path::new("demo.rs"),
-            parser: None,
             analyzer: None,
             in_tests: false,
         };

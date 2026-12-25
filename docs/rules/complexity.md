@@ -131,37 +131,3 @@ function scheduleRetry(method: string, url: string, timeoutMs: number, policy: R
 
 ### When not to use it
 Avoid replacing clear parameters with an untyped grab-bag (`context`, `options`, `AppConfig`) when a function only needs two fields.
-
-## `complexity/max-returns`
-
-`Strict: error` | `Standard: warn` | `Default: 4 returns` | `Tests: enforced`
-
-### What it does
-Counts explicit `return` statements/expressions per function.
-
-### Why is this bad?
-Many exit points scattered through a long function make it easy to miss shared post-conditions or formatting steps on one return path.
-
-### When not to use it
-Flat guard-clause functions or small `match` dispatchers can raise `[limits].max_returns` if every return is obvious.
-
-## `complexity/max-chain-depth`
-
-`Strict: error` | `Standard: warn` | `Default: 5 calls` | `Tests: enforced`
-
-### What it does
-Counts consecutive chained method calls in one expression (including Rust turbofish calls).
-
-### Why is this bad?
-Long fluent chains hide intermediate types and make stack traces or debugger breakpoints harder to inspect step by step.
-
-### Example
-
-```rust
-// Bad
-let output = items.iter().filter(|entry| entry.active).map(|entry| entry.id).rev().take(10).collect::<Vec<_>>();
-
-// Good
-let active_ids = items.iter().filter(|entry| entry.active).map(|entry| entry.id);
-let output: Vec<_> = active_ids.rev().take(10).collect();
-```

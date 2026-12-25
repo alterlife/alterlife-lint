@@ -6,9 +6,9 @@ use tree_sitter::{Language, Node};
 
 use crate::discover::file_index::IndexSink;
 
-use super::{Analyzer, BindingSite, SafetyFinding, SyntaxKinds};
+use super::{Analyzer, BindingSite, SyntaxKinds};
 
-/// Rust language analyzer: exposes the external `Analyzer` contract and syntax taxonomy.
+/// Rust language analyzer exposing the `Analyzer` interface and syntax taxonomy.
 pub struct Rust;
 
 pub static RUST: Rust = Rust;
@@ -34,11 +34,6 @@ const RUST_SYNTAX: SyntaxKinds = SyntaxKinds {
         "for_expression",
         "while_expression",
         "match_expression",
-    ],
-    exits: &[
-        "return_expression",
-        "break_expression",
-        "continue_expression",
     ],
     blocks: &["block"],
     loops: &["for_expression"],
@@ -71,36 +66,12 @@ impl Analyzer for Rust {
         param.kind() == "self_parameter"
     }
 
-    fn is_debug_print(&self, node: Node<'_>, bytes: &[u8]) -> bool {
-        syntax_checks::is_debug_print(node, bytes)
-    }
-
-    fn is_cli_stdio_print(&self, node: Node<'_>, bytes: &[u8]) -> bool {
-        syntax_checks::is_cli_stdio_print(node, bytes)
-    }
-
     fn is_suppressed_attr(&self, node: Node<'_>, bytes: &[u8]) -> bool {
         syntax_checks::is_suppressed_attr(node, bytes)
     }
 
-    fn check_swallowed_error(&self, node: Node<'_>, bytes: &[u8]) -> Option<&'static str> {
-        syntax_checks::check_swallowed_error(node, bytes)
-    }
-
-    fn check_safety(&self, node: Node<'_>, bytes: &[u8]) -> Option<SafetyFinding> {
-        syntax_checks::check_safety(node, bytes)
-    }
-
-    fn is_statement_exit_if(&self, node: Node<'_>) -> bool {
-        syntax_checks::is_statement_exit_if(node)
-    }
-
     fn is_test_module(&self, node: Node<'_>, bytes: &[u8]) -> bool {
         syntax_checks::is_test_module(node, bytes)
-    }
-
-    fn is_hoisted_decl(&self, node: Node<'_>) -> bool {
-        unused_bindings::is_hoisted_decl(node)
     }
 
     fn is_non_value_ref(&self, node: Node<'_>, parent: Node<'_>) -> bool {
@@ -109,18 +80,6 @@ impl Analyzer for Rust {
 
     fn has_format_string_refs(&self) -> bool {
         true
-    }
-
-    fn decl_value_field(&self, kind: &str) -> Option<&'static str> {
-        (kind == "let_declaration").then_some("value")
-    }
-
-    fn collect_decl_bindings(&self, node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused_bindings::collect_decl_bindings(node, bytes)
-    }
-
-    fn collect_param_bindings(&self, fn_node: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {
-        unused_bindings::collect_fn_param_bindings(fn_node, bytes)
     }
 
     fn collect_private_functions(&self, root: Node<'_>, bytes: &[u8]) -> Vec<BindingSite> {

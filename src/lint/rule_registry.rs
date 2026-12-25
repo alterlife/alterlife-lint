@@ -3,27 +3,11 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use crate::config::{LintConfig, ResolvedFileConfig, Severity};
-use crate::parsers::{Analyzer, ParserKind};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetScope {
-    AnyFile,
-    Parsers(&'static [ParserKind]),
-}
-
-impl TargetScope {
-    pub fn matches_parser(self, parser: ParserKind) -> bool {
-        match self {
-            TargetScope::AnyFile => true,
-            TargetScope::Parsers(parsers) => parsers.contains(&parser),
-        }
-    }
-}
+use crate::parsers::Analyzer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleMeta {
     pub rule_ids: &'static [&'static str],
-    pub applies_to: TargetScope,
     pub skip_in_test_scope: bool,
 }
 
@@ -31,7 +15,6 @@ pub struct RuleMeta {
 pub enum NodeSelector {
     Comment,
     Function,
-    Block,
     BindingIdentifier,
     AnyNode,
 }
@@ -62,10 +45,8 @@ pub struct FileEvent<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct UnitEvent<'a> {
     pub root: Node<'a>,
-    pub code: &'a str,
     pub bytes: &'a [u8],
     pub line_offset: usize,
-    pub comment_lines: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -87,7 +68,6 @@ pub struct RuleContext<'a> {
     pub config: &'a LintConfig,
     pub file_config: &'a ResolvedFileConfig,
     pub path: &'a Path,
-    pub parser: Option<ParserKind>,
     pub analyzer: Option<&'static dyn Analyzer>,
     pub in_tests: bool,
 }
@@ -184,13 +164,6 @@ impl RuleRegistry {
 
 fn is_skipped(meta: RuleMeta, context: &RuleContext<'_>) -> bool {
     if meta.skip_in_test_scope && context.in_tests {
-        return true;
-    }
-    if let Some(parser) = context.parser {
-        if !meta.applies_to.matches_parser(parser) {
-            return true;
-        }
-    } else if meta.applies_to != TargetScope::AnyFile {
         return true;
     }
     meta.rule_ids

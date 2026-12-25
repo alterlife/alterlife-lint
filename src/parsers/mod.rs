@@ -19,18 +19,6 @@ pub enum ParserKind {
     Python,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SafetyKind {
-    Unsafe,
-    Unwrap,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SafetyFinding {
-    pub kind: SafetyKind,
-    pub message: &'static str,
-}
-
 /// Extracted code unit with line offset relative to its host file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceUnit {
@@ -39,19 +27,9 @@ pub struct SourceUnit {
     pub line_offset: usize,
 }
 
-/// Declared identifier or file-private function checked for zero references in scope.
+/// Declared file-private function checked for zero references in file scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingSite {
-    pub node_id: usize,
-    pub name: String,
-    pub line: usize,
-    pub column: usize,
-}
-
-/// Imported symbol binding with its owning import statement ID excluded from usage scans.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportBinding {
-    pub import_node_id: usize,
     pub name: String,
     pub line: usize,
     pub column: usize,
@@ -60,7 +38,6 @@ pub struct ImportBinding {
 pub fn make_binding_site(node: Node<'_>, bytes: &[u8]) -> Option<BindingSite> {
     let name = node.utf8_text(bytes).ok()?.to_string();
     Some(BindingSite {
-        node_id: node.id(),
         name,
         line: node.start_position().row + 1,
         column: node.start_position().column + 1,
@@ -77,7 +54,6 @@ pub struct SyntaxKinds {
     pub statements: &'static [&'static str],
     pub branches: &'static [&'static str],
     pub nesting: &'static [&'static str],
-    pub exits: &'static [&'static str],
     pub blocks: &'static [&'static str],
     pub loops: &'static [&'static str],
     pub logical_operators: &'static [&'static str],
@@ -99,10 +75,6 @@ impl SyntaxKinds {
 
     pub fn is_nesting(&self, kind: &str) -> bool {
         self.nesting.contains(&kind)
-    }
-
-    pub fn is_exit(&self, kind: &str) -> bool {
-        self.exits.contains(&kind)
     }
 
     pub fn is_block(&self, kind: &str) -> bool {
@@ -144,27 +116,7 @@ pub trait Analyzer: Sync {
         false
     }
 
-    fn is_debug_print(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
-        false
-    }
-
-    fn is_cli_stdio_print(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
-        false
-    }
-
     fn is_suppressed_attr(&self, _node: Node<'_>, _bytes: &[u8]) -> bool {
-        false
-    }
-
-    fn check_swallowed_error(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<&'static str> {
-        None
-    }
-
-    fn check_safety(&self, _node: Node<'_>, _bytes: &[u8]) -> Option<SafetyFinding> {
-        None
-    }
-
-    fn is_statement_exit_if(&self, _node: Node<'_>) -> bool {
         false
     }
 
@@ -176,52 +128,12 @@ pub trait Analyzer: Sync {
         trimmed.starts_with("//")
     }
 
-    fn is_hoisted_decl(&self, _node: Node<'_>) -> bool {
-        false
-    }
-
     fn is_non_value_ref(&self, _node: Node<'_>, _parent: Node<'_>) -> bool {
         false
     }
 
     fn has_format_string_refs(&self) -> bool {
         false
-    }
-
-    fn is_scope_boundary(&self, kind: &str) -> bool {
-        self.syntax().is_block(kind) || self.syntax().is_function(kind)
-    }
-
-    fn allows_same_scope_shadowing(&self) -> bool {
-        true
-    }
-
-    fn allows_forward_captures(&self) -> bool {
-        false
-    }
-
-    fn is_function_scoped_decl(&self, _node: Node<'_>) -> bool {
-        false
-    }
-
-    fn decl_value_field(&self, _kind: &str) -> Option<&'static str> {
-        None
-    }
-
-    fn collect_decl_bindings(&self, _node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
-        Vec::new()
-    }
-
-    fn collect_param_bindings(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {
-        Vec::new()
-    }
-
-    fn collect_excluded_local_names(&self, _fn_node: Node<'_>, _bytes: &[u8]) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn collect_import_bindings(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<ImportBinding> {
-        Vec::new()
     }
 
     fn collect_private_functions(&self, _root: Node<'_>, _bytes: &[u8]) -> Vec<BindingSite> {

@@ -6,9 +6,6 @@ pub const CORE_ERROR_RULES: &[&str] = &[
     "hygiene/syntax",
     "text/ascii",
     "hygiene/no-todo",
-    "hygiene/section-divider",
-    "rust/no-unsafe",
-    "rust/no-unwrap",
     "hygiene/no-suppression",
     "naming/transition-id",
     "naming/gof-pattern",
@@ -16,30 +13,20 @@ pub const CORE_ERROR_RULES: &[&str] = &[
 
 pub const STRICT_QUALITY_RULES: &[&str] = &[
     "text/max-file-lines",
-    "hygiene/max-comment-ratio",
     "complexity/max-function-lines",
     "complexity/max-statements",
     "complexity/max-cyclomatic",
     "complexity/max-cognitive",
     "complexity/max-nesting",
     "complexity/max-params",
-    "complexity/max-returns",
-    "complexity/max-chain-depth",
-    "hygiene/no-else-after-return",
-    "hygiene/no-redundant-boolean",
     "hygiene/no-commented-code",
     "hygiene/no-narration-comment",
-    "hygiene/no-swallowed-error",
-    "hygiene/no-debug-print",
     "naming/vague-id",
     "naming/abbreviated-id",
     "naming/vague-function",
     "naming/boolean-predicate",
     "naming/ticket-test",
     "naming/single-letter-id",
-    "hygiene/unreachable-code",
-    "hygiene/unused-local",
-    "hygiene/unused-import",
     "hygiene/unused-private-fn",
 ];
 
@@ -69,8 +56,6 @@ pub const CODE_FILE_GLOBS: &[&str] = &[
 ];
 
 pub const EMBEDDED_SCRIPT_GLOBS: &[&str] = &["**/*.astro", "**/*.svelte"];
-
-pub const PYTHON_PACKAGE_INIT_GLOBS: &[&str] = &["**/__init__.py"];
 
 pub const MARKDOWN_GLOBS: &[&str] = &["**/*.md"];
 
@@ -132,17 +117,7 @@ pub fn default_preset_blocks() -> Vec<PresetBlock> {
         },
         PresetBlock {
             files: EMBEDDED_SCRIPT_GLOBS,
-            rules: vec![
-                ("hygiene/unused-import", Severity::Off),
-                ("hygiene/unused-private-fn", Severity::Off),
-            ],
-            allow_doc_unicode: None,
-            test_scope: None,
-            check_max_file_lines: None,
-        },
-        PresetBlock {
-            files: PYTHON_PACKAGE_INIT_GLOBS,
-            rules: vec![("hygiene/unused-import", Severity::Off)],
+            rules: vec![("hygiene/unused-private-fn", Severity::Off)],
             allow_doc_unicode: None,
             test_scope: None,
             check_max_file_lines: None,
