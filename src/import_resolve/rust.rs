@@ -12,6 +12,7 @@ struct RustTargetContext {
     crate_root: PathBuf,
     module_dir: PathBuf,
     is_crate_root_file: bool,
+    is_standalone_subdir: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -19,6 +20,7 @@ enum AnchorFallback {
     None,
     Module,
     CrateRoot,
+    CrateRootOrHelperMod,
 }
 
 pub(super) fn resolve_import(
@@ -103,10 +105,12 @@ fn resolve_super_import(
     if !anchor.starts_with(&target_context.crate_root) {
         return None;
     }
-    let fallback = if anchor == target_context.crate_root {
-        AnchorFallback::CrateRoot
-    } else {
+    let fallback = if anchor != target_context.crate_root {
         AnchorFallback::Module
+    } else if target_context.is_standalone_subdir {
+        AnchorFallback::CrateRootOrHelperMod
+    } else {
+        AnchorFallback::CrateRoot
     };
     probe_segments(&anchor, &rest, symbol, code_files, fallback)
 }
@@ -160,16 +164,22 @@ fn probe_anchor(
     match fallback {
         AnchorFallback::None => None,
         AnchorFallback::Module => probe_module(base, code_files),
-        AnchorFallback::CrateRoot => {
-            for entry_file in ROOT_ENTRY_FILES {
-                let candidate = base.join(entry_file);
-                if code_files.contains(&candidate) {
-                    return Some(candidate);
-                }
-            }
-            None
+        AnchorFallback::CrateRoot => probe_root_entry(base, code_files),
+        AnchorFallback::CrateRootOrHelperMod => probe_root_entry(base, code_files).or_else(|| {
+            let mod_file = base.join("mod.rs");
+            code_files.contains(&mod_file).then_some(mod_file)
+        }),
+    }
+}
+
+fn probe_root_entry(base: &Path, code_files: &HashSet<PathBuf>) -> Option<PathBuf> {
+    for entry_file in ROOT_ENTRY_FILES {
+        let candidate = base.join(entry_file);
+        if code_files.contains(&candidate) {
+            return Some(candidate);
         }
     }
+    None
 }
 
 fn probe_module(base: &Path, code_files: &HashSet<PathBuf>) -> Option<PathBuf> {
@@ -205,6 +215,7 @@ fn resolve_target_context(
         crate_root,
         module_dir: standard_module_dir(parent, stem),
         is_crate_root_file,
+        is_standalone_subdir: false,
     }
 }
 
@@ -226,6 +237,7 @@ fn cargo_target_context(
             crate_root: package_root.join("src"),
             module_dir: standard_module_dir(parent, stem),
             is_crate_root_file: parts.len() == 2 && matches!(stem, "lib" | "main"),
+            is_standalone_subdir: false,
         };
     }
     if parts
@@ -239,12 +251,14 @@ fn cargo_target_context(
             crate_root: parent.to_path_buf(),
             module_dir: parent.to_path_buf(),
             is_crate_root_file: true,
+            is_standalone_subdir: false,
         };
     }
     RustTargetContext {
         crate_root: parent.to_path_buf(),
         module_dir: standard_module_dir(parent, stem),
         is_crate_root_file: false,
+        is_standalone_subdir: false,
     }
 }
 
@@ -259,6 +273,7 @@ fn standalone_target_context(
             crate_root: package_root.join(parts[0]).join(parts[1]),
             module_dir: standard_module_dir(parent, stem),
             is_crate_root_file: false,
+            is_standalone_subdir: true,
         };
     }
     if parts.len() == 2 {
@@ -266,12 +281,14 @@ fn standalone_target_context(
             crate_root: parent.to_path_buf(),
             module_dir: parent.to_path_buf(),
             is_crate_root_file: true,
+            is_standalone_subdir: false,
         };
     }
     RustTargetContext {
         crate_root: parent.to_path_buf(),
         module_dir: standard_module_dir(parent, stem),
         is_crate_root_file: stem == "main",
+        is_standalone_subdir: stem != "main",
     }
 }
 
@@ -286,12 +303,14 @@ fn binary_target_context(
             crate_root: package_root.join("src").join("bin").join(parts[2]),
             module_dir: standard_module_dir(parent, stem),
             is_crate_root_file: parts.len() == 4 && stem == "main",
+            is_standalone_subdir: false,
         };
     }
     RustTargetContext {
         crate_root: parent.to_path_buf(),
         module_dir: parent.to_path_buf(),
         is_crate_root_file: true,
+        is_standalone_subdir: false,
     }
 }
 
@@ -426,6 +445,8 @@ mod tests {
             "src/bin/cli/args.rs",
             "tests/integration.rs",
             "tests/common/mod.rs",
+            "tests/common/sub.rs",
+            "tests/common/sub/leaf.rs",
             "tests/suite/main.rs",
             "tests/suite/helpers.rs",
             "tests/suite/sub/leaf.rs",
@@ -444,6 +465,16 @@ mod tests {
             (
                 "tests/integration.rs",
                 mod_decl("common"),
+                Some("tests/common/mod.rs"),
+            ),
+            (
+                "tests/common/sub.rs",
+                sample_import("super", Some("setup")),
+                Some("tests/common/mod.rs"),
+            ),
+            (
+                "tests/common/sub/leaf.rs",
+                sample_import("super::super", Some("setup")),
                 Some("tests/common/mod.rs"),
             ),
             (

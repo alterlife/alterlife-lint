@@ -419,4 +419,56 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn skips_binary_files_deduplicates_targets_and_sorts_hits() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-reference-sort-binary");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+
+        let alpha = base.join("src/alpha.py");
+        let beta = base.join("src/beta.py");
+        fs::write(&alpha, "def alpha():\n    pass\n").unwrap();
+        fs::write(&beta, "def beta():\n    pass\n").unwrap();
+        fs::write(base.join("src/blob.py"), [0xff_u8, 0xfe, 0x00, 0x80]).unwrap();
+        fs::write(
+            base.join("src/z_caller.py"),
+            "from alpha import alpha\nfrom beta import beta\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/a_caller.py"),
+            "from beta import beta\nfrom alpha import alpha\nfrom alpha import alpha\n",
+        )
+        .unwrap();
+
+        let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+        let first_order = graph
+            .find_importers(&[beta.clone(), alpha.clone(), beta.clone()])
+            .unwrap();
+        let second_order = graph.find_importers(&[alpha.clone(), beta, alpha]).unwrap();
+        assert_eq!(first_order, second_order);
+
+        let summary: Vec<(&str, &str, usize)> = first_order
+            .iter()
+            .map(|hit| {
+                (
+                    hit.target.to_str().unwrap(),
+                    hit.caller.to_str().unwrap(),
+                    hit.line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("src/alpha.py", "src/a_caller.py", 2),
+                ("src/alpha.py", "src/a_caller.py", 3),
+                ("src/alpha.py", "src/z_caller.py", 1),
+                ("src/beta.py", "src/a_caller.py", 1),
+                ("src/beta.py", "src/z_caller.py", 2),
+            ]
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
 }
