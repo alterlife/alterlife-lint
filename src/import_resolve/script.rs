@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::parsers::{path_extension, ParserKind, PARSER_EXTENSIONS};
+use crate::parsers::{is_code_extension, path_extension, ParserKind, PARSER_EXTENSIONS};
 
 use super::append_extension;
 
@@ -9,25 +9,23 @@ pub(super) fn resolve_import(
     caller_relative: &Path,
     raw_module: &str,
     code_files: &HashSet<PathBuf>,
-) -> Vec<PathBuf> {
+) -> Option<PathBuf> {
     let normalized = raw_module.replace('\\', "/");
     if !is_relative_specifier(&normalized) {
-        return Vec::new();
+        return None;
     }
     let module = normalized.split(['?', '#']).next().unwrap_or(&normalized);
     let is_directory_only = is_directory_specifier(module);
     let caller_dir = caller_relative.parent().unwrap_or_else(|| Path::new(""));
-    let Some(base) = normalize_join(caller_dir, module) else {
-        return Vec::new();
-    };
+    let base = normalize_join(caller_dir, module)?;
     if is_directory_only {
         return probe_index(&base, code_files);
     }
     if code_files.contains(&base) {
-        return vec![base];
+        return Some(base);
     }
     let extension = path_extension(&base);
-    if !extension.is_empty() {
+    if is_code_extension(&extension) {
         let alias_stem = base.with_extension("");
         return probe_first_extension(
             &alias_stem,
@@ -35,11 +33,8 @@ pub(super) fn resolve_import(
             code_files,
         );
     }
-    let file_hit = probe_first_extension(&base, ecmascript_extensions(), code_files);
-    if !file_hit.is_empty() {
-        return file_hit;
-    }
-    probe_index(&base, code_files)
+    probe_first_extension(&base, ecmascript_extensions(), code_files)
+        .or_else(|| probe_index(&base, code_files))
 }
 
 fn ecmascript_extensions() -> impl Iterator<Item = &'static str> {
@@ -78,24 +73,24 @@ fn probe_first_extension<'a>(
     base: &Path,
     extensions: impl Iterator<Item = &'a str>,
     code_files: &HashSet<PathBuf>,
-) -> Vec<PathBuf> {
+) -> Option<PathBuf> {
     for extension in extensions {
         let candidate = append_extension(base, extension);
         if code_files.contains(&candidate) {
-            return vec![candidate];
+            return Some(candidate);
         }
     }
-    Vec::new()
+    None
 }
 
-fn probe_index(base: &Path, code_files: &HashSet<PathBuf>) -> Vec<PathBuf> {
+fn probe_index(base: &Path, code_files: &HashSet<PathBuf>) -> Option<PathBuf> {
     for extension in ecmascript_extensions() {
         let candidate = base.join(format!("index.{extension}"));
         if code_files.contains(&candidate) {
-            return vec![candidate];
+            return Some(candidate);
         }
     }
-    Vec::new()
+    None
 }
 
 fn normalize_join(base: &Path, relative: &str) -> Option<PathBuf> {
@@ -143,15 +138,15 @@ mod tests {
         let caller = Path::new("src/app/page.ts");
         assert_eq!(
             resolve_import(caller, ".", &code_files),
-            vec![PathBuf::from("src/app/index.tsx")]
+            Some(PathBuf::from("src/app/index.tsx"))
         );
         assert_eq!(
             resolve_import(caller, "../app/", &code_files),
-            vec![PathBuf::from("src/app/index.tsx")]
+            Some(PathBuf::from("src/app/index.tsx"))
         );
         assert_eq!(
             resolve_import(caller, "../utils?raw", &code_files),
-            vec![PathBuf::from("src/utils.ts")]
+            Some(PathBuf::from("src/utils.ts"))
         );
         assert_eq!(
             resolve_import(
@@ -159,7 +154,7 @@ mod tests {
                 "../components/Modal.svelte",
                 &code_files
             ),
-            vec![PathBuf::from("components/Modal.svelte")]
+            Some(PathBuf::from("components/Modal.svelte"))
         );
     }
 
@@ -176,23 +171,45 @@ mod tests {
         let caller = Path::new("src/app/page.ts");
         assert_eq!(
             resolve_import(caller, "../kit.js", &code_files),
-            vec![PathBuf::from("src/kit.js")]
+            Some(PathBuf::from("src/kit.js"))
         );
         assert_eq!(
             resolve_import(caller, "../mod.mjs", &code_files),
-            vec![PathBuf::from("src/mod.mts")]
+            Some(PathBuf::from("src/mod.mts"))
         );
         assert_eq!(
             resolve_import(caller, "../mod.cjs", &code_files),
-            vec![PathBuf::from("src/mod.cts")]
+            Some(PathBuf::from("src/mod.cts"))
         );
-        assert!(resolve_import(caller, "../only_mts.cjs", &code_files).is_empty());
-        assert!(resolve_import(caller, "../widget.ts", &code_files).is_empty());
+        assert_eq!(resolve_import(caller, "../only_mts.cjs", &code_files), None);
+        assert_eq!(resolve_import(caller, "../widget.ts", &code_files), None);
         assert_eq!(
             resolve_import(caller, "../widget.jsx", &code_files),
-            vec![PathBuf::from("src/widget.tsx")]
+            Some(PathBuf::from("src/widget.tsx"))
         );
-        assert!(resolve_import(caller, "react", &code_files).is_empty());
-        assert!(resolve_import(caller, "../../../escape", &code_files).is_empty());
+        assert_eq!(resolve_import(caller, "react", &code_files), None);
+        assert_eq!(resolve_import(caller, "../../../escape", &code_files), None);
+    }
+
+    #[test]
+    fn resolves_dotted_extensionless_files_and_directories() {
+        let code_files = path_set(&[
+            "src/user.schema.ts",
+            "src/app.config.ts",
+            "src/api.v2/index.ts",
+        ]);
+        let caller = Path::new("src/main.ts");
+        assert_eq!(
+            resolve_import(caller, "./user.schema", &code_files),
+            Some(PathBuf::from("src/user.schema.ts"))
+        );
+        assert_eq!(
+            resolve_import(caller, "./app.config", &code_files),
+            Some(PathBuf::from("src/app.config.ts"))
+        );
+        assert_eq!(
+            resolve_import(caller, "./api.v2", &code_files),
+            Some(PathBuf::from("src/api.v2/index.ts"))
+        );
     }
 }

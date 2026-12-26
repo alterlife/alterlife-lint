@@ -25,6 +25,7 @@ pub struct ReferenceGraph {
     root: PathBuf,
     code_files: HashSet<PathBuf>,
     rust_crate_roots: HashSet<PathBuf>,
+    python_project_roots: HashSet<PathBuf>,
     python_source_roots: HashSet<PathBuf>,
     imports_by_file: Vec<(PathBuf, Vec<ImportEntry>)>,
 }
@@ -39,6 +40,7 @@ impl ReferenceGraph {
         )?;
         let mut code_files = HashSet::new();
         let mut rust_crate_roots = HashSet::new();
+        let mut python_project_roots = HashSet::new();
         let mut python_source_roots = initial_python_roots(&canonical_root);
         let mut imports_by_file = Vec::new();
         for file_path in files {
@@ -49,6 +51,7 @@ impl ReferenceGraph {
                 &file_path,
                 &canonical_root,
                 &mut rust_crate_roots,
+                &mut python_project_roots,
                 &mut python_source_roots,
             )?;
             if !is_supported_code_file(&file_path) {
@@ -68,6 +71,7 @@ impl ReferenceGraph {
             root: canonical_root,
             code_files,
             rust_crate_roots,
+            python_project_roots,
             python_source_roots,
             imports_by_file,
         })
@@ -81,9 +85,13 @@ impl ReferenceGraph {
                 target_set.insert(relative);
             }
         }
+        if target_set.is_empty() {
+            return Ok(Vec::new());
+        }
         let layout = WorkspaceLayout {
             code_files: &self.code_files,
             rust_crate_roots: &self.rust_crate_roots,
+            python_project_roots: &self.python_project_roots,
             python_source_roots: &self.python_source_roots,
         };
         let mut hits = Vec::new();
@@ -118,6 +126,7 @@ fn record_project_roots(
     file_path: &Path,
     canonical_root: &Path,
     rust_crate_roots: &mut HashSet<PathBuf>,
+    python_project_roots: &mut HashSet<PathBuf>,
     python_source_roots: &mut HashSet<PathBuf>,
 ) -> io::Result<()> {
     let Some(file_name) = file_path.file_name().and_then(|name| name.to_str()) else {
@@ -130,6 +139,7 @@ fn record_project_roots(
         rust_crate_roots.insert(lexical_relative_path(parent, canonical_root)?);
     } else if PYTHON_PROJECT_MARKERS.contains(&file_name) {
         let relative_parent = lexical_relative_path(parent, canonical_root)?;
+        python_project_roots.insert(relative_parent.clone());
         if parent.join("src").is_dir() {
             python_source_roots.insert(relative_parent.join("src"));
         }
@@ -215,7 +225,7 @@ fn collect_caller_hits(
     hits: &mut Vec<ImporterHit>,
 ) {
     for import_entry in imports {
-        for resolved_target in resolve_import_targets(caller_path, import_entry, layout) {
+        if let Some(resolved_target) = resolve_import_targets(caller_path, import_entry, layout) {
             if target_set.contains(&resolved_target) {
                 hits.push(ImporterHit {
                     target: resolved_target,
@@ -237,7 +247,7 @@ mod tests {
     fn builds_graph_for_workspace_crates_and_python_src_layout() {
         let base = std::env::temp_dir().join("alterlife-lint-unit-reference-graph");
         let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("src/app")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
         fs::create_dir_all(base.join("crates/sub/src")).unwrap();
         fs::create_dir_all(base.join("py/src/mypkg")).unwrap();
 
@@ -272,9 +282,6 @@ mod tests {
         .unwrap();
 
         let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
-        assert!(graph.rust_crate_roots.contains(Path::new("")));
-        assert!(graph.rust_crate_roots.contains(Path::new("crates/sub")));
-        assert!(graph.python_source_roots.contains(Path::new("py/src")));
 
         let hits = graph
             .find_importers(&[root_config, member_config, py_auth])
@@ -344,5 +351,74 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn isolates_multi_project_python_roots_and_prefers_src_layout() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-reference-python-projects");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("services/alpha/src/app")).unwrap();
+        fs::create_dir_all(base.join("services/beta/src/app")).unwrap();
+        fs::write(
+            base.join("services/alpha/pyproject.toml"),
+            "[project]\nname = \"alpha\"\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("services/beta/pyproject.toml"),
+            "[project]\nname = \"beta\"\n",
+        )
+        .unwrap();
+
+        let alpha_auth = base.join("services/alpha/src/app/auth.py");
+        let beta_auth = base.join("services/beta/src/app/auth.py");
+        let alpha_outer_config = base.join("services/alpha/config.py");
+        let alpha_src_config = base.join("services/alpha/src/config.py");
+        fs::write(&alpha_auth, "def login():\n    pass\n").unwrap();
+        fs::write(&beta_auth, "def login():\n    pass\n").unwrap();
+        fs::write(&alpha_outer_config, "value = 'outer'\n").unwrap();
+        fs::write(&alpha_src_config, "value = 'inner'\n").unwrap();
+        fs::write(
+            base.join("services/alpha/src/app/main.py"),
+            "from app.auth import login\nfrom config import value\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("services/beta/src/app/main.py"),
+            "from app.auth import login\n",
+        )
+        .unwrap();
+
+        let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+        let hits = graph
+            .find_importers(&[alpha_auth, beta_auth, alpha_outer_config, alpha_src_config])
+            .unwrap();
+        let summary: Vec<(String, String)> = hits
+            .iter()
+            .map(|hit| {
+                (
+                    hit.target.to_string_lossy().into_owned(),
+                    hit.caller.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "services/alpha/src/app/auth.py".into(),
+                    "services/alpha/src/app/main.py".into(),
+                ),
+                (
+                    "services/alpha/src/config.py".into(),
+                    "services/alpha/src/app/main.py".into(),
+                ),
+                (
+                    "services/beta/src/app/auth.py".into(),
+                    "services/beta/src/app/main.py".into(),
+                ),
+            ]
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

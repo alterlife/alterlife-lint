@@ -171,7 +171,11 @@ use std::collections::{HashMap, self};
 use crate::lint::*;
 use anyhow::Result as AnyResult;
 mod sibling;
-mod inner { pub fn inner_fn() {} }
+mod inner {
+    use self::nested_helper;
+    pub fn inner_fn() {}
+}
+use crate::after;
 pub struct Engine;
 pub enum Mode { Fast }
 pub trait Runner {}
@@ -185,22 +189,40 @@ pub const LIMIT: usize = 8;
         assert!(sink.imports.iter().any(|import_entry| {
             import_entry.module == "std::collections"
                 && import_entry.symbol.as_deref() == Some("HashMap")
+                && !import_entry.is_mod_decl
         }));
         assert!(sink.imports.iter().any(|import_entry| {
-            import_entry.module == "std::collections" && import_entry.symbol.is_none()
+            import_entry.module == "std::collections"
+                && import_entry.symbol.is_none()
+                && !import_entry.is_mod_decl
         }));
-        assert!(sink
-            .imports
-            .iter()
-            .any(|import_entry| import_entry.module == "crate::lint"
-                && import_entry.symbol.is_none()));
         assert!(sink.imports.iter().any(|import_entry| {
-            import_entry.module == "anyhow" && import_entry.symbol.as_deref() == Some("Result")
+            import_entry.module == "crate::lint"
+                && import_entry.symbol.is_none()
+                && !import_entry.is_mod_decl
         }));
-        assert!(sink
-            .imports
-            .iter()
-            .any(|import_entry| import_entry.module == "sibling"));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "anyhow"
+                && import_entry.symbol.as_deref() == Some("Result")
+                && !import_entry.is_mod_decl
+        }));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "sibling"
+                && import_entry.is_mod_decl
+                && import_entry.inline_mod_depth == 0
+        }));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "self"
+                && import_entry.symbol.as_deref() == Some("nested_helper")
+                && !import_entry.is_mod_decl
+                && import_entry.inline_mod_depth == 1
+        }));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "crate"
+                && import_entry.symbol.as_deref() == Some("after")
+                && !import_entry.is_mod_decl
+                && import_entry.inline_mod_depth == 0
+        }));
         assert!(!sink
             .imports
             .iter()
