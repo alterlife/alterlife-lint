@@ -4,67 +4,50 @@ use std::path::{Path, PathBuf};
 
 use globset::GlobSet;
 use serde::Serialize;
-use tree_sitter::Node;
 
 use crate::file_discovery::collect_target_files;
-use crate::parsers::{analyzer_for, is_supported_code_file, parse_source, resolve_source_units};
+use crate::parsers::symbol_sink::{ImportEntry, IndexSink, SymbolEntry};
+use crate::parsers::{extractor_for, is_supported_code_file, parse_source, resolve_source_units};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ImportEntry {
+pub struct ImportOutput {
     pub module: String,
     pub symbol: Option<String>,
     pub line: usize,
 }
 
+impl From<ImportEntry> for ImportOutput {
+    fn from(entry: ImportEntry) -> Self {
+        Self {
+            module: entry.module,
+            symbol: entry.symbol,
+            line: entry.line,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SymbolEntry {
+pub struct SymbolOutput {
     pub name: String,
     pub kind: String,
     pub line: usize,
 }
 
+impl From<SymbolEntry> for SymbolOutput {
+    fn from(entry: SymbolEntry) -> Self {
+        Self {
+            name: entry.name,
+            kind: entry.kind,
+            line: entry.line,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileAnalysisOutput {
     pub path: String,
-    pub imports: Vec<ImportEntry>,
-    pub symbols: Vec<SymbolEntry>,
-}
-
-/// Shared extraction sink passed to language AST analyzers during indexing.
-pub struct IndexSink<'a> {
-    pub bytes: &'a [u8],
-    pub line_offset: usize,
-    pub imports: Vec<ImportEntry>,
-    pub symbols: Vec<SymbolEntry>,
-}
-
-impl<'a> IndexSink<'a> {
-    pub fn new(bytes: &'a [u8], line_offset: usize) -> Self {
-        Self {
-            bytes,
-            line_offset,
-            imports: Vec::new(),
-            symbols: Vec::new(),
-        }
-    }
-
-    pub fn push_import(&mut self, module: String, symbol: Option<String>, line: usize) {
-        self.imports.push(ImportEntry {
-            module,
-            symbol,
-            line,
-        });
-    }
-
-    pub fn push_named_symbol(&mut self, node: Node<'_>, kind: &str) {
-        if let Some(name) = field_text(node, "name", self.bytes) {
-            self.symbols.push(SymbolEntry {
-                name: name.to_string(),
-                kind: kind.to_string(),
-                line: node.start_position().row + 1 + self.line_offset,
-            });
-        }
-    }
+    pub imports: Vec<ImportOutput>,
+    pub symbols: Vec<SymbolOutput>,
 }
 
 /// Runs AST symbol and import extraction over all supported source files under `paths`.
@@ -88,29 +71,20 @@ pub fn analyze_file(path: &Path) -> io::Result<Option<FileAnalysisOutput>> {
     let mut imports = Vec::new();
     let mut symbols = Vec::new();
     for unit in resolve_source_units(path, &source) {
-        let analyzer = analyzer_for(unit.kind);
-        let Some(tree) = parse_source(analyzer, &unit.code) else {
+        let extractor = extractor_for(unit.kind);
+        let Some(tree) = parse_source(extractor, &unit.code) else {
             continue;
         };
         let mut sink = IndexSink::new(unit.code.as_bytes(), unit.line_offset);
-        analyzer.extract_ast(tree.root_node(), &mut sink);
-        imports.extend(sink.imports);
-        symbols.extend(sink.symbols);
+        extractor.extract_ast(tree.root_node(), &mut sink);
+        imports.extend(sink.imports.into_iter().map(ImportOutput::from));
+        symbols.extend(sink.symbols.into_iter().map(SymbolOutput::from));
     }
     Ok(Some(FileAnalysisOutput {
         path: path.to_string_lossy().into_owned(),
         imports,
         symbols,
     }))
-}
-
-pub fn field_text<'a>(node: Node<'_>, field: &str, bytes: &'a [u8]) -> Option<&'a str> {
-    node.child_by_field_name(field)
-        .and_then(|child| node_text(child, bytes))
-}
-
-pub fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> Option<&'a str> {
-    node.utf8_text(bytes).ok()
 }
 
 #[cfg(test)]

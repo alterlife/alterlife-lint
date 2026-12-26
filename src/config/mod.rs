@@ -1,5 +1,4 @@
 pub mod code_presets;
-pub mod custom_rules;
 pub mod settings;
 
 use std::collections::{HashMap, HashSet};
@@ -7,62 +6,45 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::ValueEnum;
 use globset::GlobSet;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
+use crate::engine::{
+    FilePlan, FilePolicy, LimitsConfig, NamingConfig, Profile, RuleCatalog, RuleOptions, Severity,
+};
 use crate::file_discovery::{compile_glob_set, normalize_match_key};
 use crate::parsers::{parser_kind_from_name, ParserKind};
 
-use code_presets::{
-    default_preset_blocks, default_rules_for_profile, is_known_rule_id, preset_rules,
-    DEFAULT_TEXT_EXTENSIONS,
-};
-use custom_rules::{compile_custom_rules, CompiledCustomRule, CustomRuleSpec};
-use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig};
-pub use settings::{LimitsConfig, NamingConfig};
+use code_presets::{default_preset_blocks, is_default_text_extension};
+use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig, RawNamingConfig};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub enum Profile {
-    Strict,
-    Standard,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Severity {
-    Error,
-    Warn,
-    Review,
-    Off,
-}
-
-impl Severity {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Severity::Error => "error",
-            Severity::Warn => "warn",
-            Severity::Review => "review",
-            Severity::Off => "off",
-        }
-    }
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomRuleConfig {
+    pub id: String,
+    #[serde(rename = "match")]
+    pub match_kind: String,
+    pub severity: Severity,
+    pub message: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    pub pattern: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ConfigBlockSpec {
+struct ConfigBlockSpec {
     #[serde(default)]
-    pub files: Vec<String>,
-    pub parser: Option<String>,
+    files: Vec<String>,
+    parser: Option<String>,
     #[serde(default)]
-    pub rules: HashMap<String, Severity>,
-    pub allow_doc_unicode: Option<bool>,
-    pub test_scope: Option<bool>,
+    rules: HashMap<String, Severity>,
+    allow_doc_unicode: Option<bool>,
+    test_scope: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
-pub struct CompiledConfigBlock {
+struct CompiledConfigBlock {
     files: Option<GlobSet>,
     parser: Option<ParserKind>,
     rules: HashMap<String, Severity>,
@@ -72,34 +54,16 @@ pub struct CompiledConfigBlock {
 }
 
 #[derive(Debug, Clone)]
-pub struct ResolvedFileConfig {
-    rules: HashMap<String, Severity>,
-    pub allow_doc_unicode: bool,
-    pub in_tests: bool,
-    pub check_max_file_lines: bool,
-    pub parser_override: Option<ParserKind>,
-    pub should_lint_builtin: bool,
-    pub match_key: String,
-}
-
-impl ResolvedFileConfig {
-    pub fn severity(&self, rule_id: &str) -> Severity {
-        self.rules.get(rule_id).copied().unwrap_or(Severity::Off)
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct LintConfig {
     pub profile: Profile,
     pub base_dir: Option<PathBuf>,
     pub excludes: GlobSet,
-    pub rules: HashMap<String, Severity>,
+    rules: HashMap<String, Severity>,
     explicit_rule_ids: HashSet<String>,
-    pub limits: LimitsConfig,
-    pub naming: NamingConfig,
+    limits: LimitsConfig,
+    naming: NamingConfig,
     preset_blocks: Vec<CompiledConfigBlock>,
     user_config_blocks: Vec<CompiledConfigBlock>,
-    pub custom_rules: Vec<CompiledCustomRule>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,39 +74,28 @@ struct RawConfig {
     ignores: Option<Vec<String>>,
     rules: Option<HashMap<String, Severity>>,
     limits: Option<PartialLimitsConfig>,
-    naming: Option<NamingConfig>,
+    naming: Option<RawNamingConfig>,
     #[serde(default)]
     config: Vec<ConfigBlockSpec>,
     #[serde(default)]
-    custom_rules: Vec<CustomRuleSpec>,
-}
-
-#[cfg(test)]
-impl Default for LintConfig {
-    fn default() -> Self {
-        match Self::try_default() {
-            Ok(config) => config,
-            Err(error) => panic!("Default LintConfig failed to compile presets: {error}"),
-        }
-    }
+    custom_rules: Vec<CustomRuleConfig>,
 }
 
 impl LintConfig {
-    pub fn try_default() -> io::Result<Self> {
+    pub fn try_default(catalog: &RuleCatalog) -> io::Result<Self> {
         Ok(Self {
             profile: Profile::Strict,
             base_dir: None,
             excludes: GlobSet::empty(),
-            rules: default_rules_for_profile(Profile::Strict),
+            rules: catalog.default_rules(Profile::Strict),
             explicit_rule_ids: HashSet::new(),
             limits: LimitsConfig::default(),
             naming: NamingConfig {
                 allow_identifiers: Vec::new(),
                 allow_functions: vec!["main".to_string()],
             },
-            preset_blocks: compile_default_blocks()?,
+            preset_blocks: compile_default_blocks(catalog)?,
             user_config_blocks: Vec::new(),
-            custom_rules: Vec::new(),
         })
     }
 
@@ -150,32 +103,36 @@ impl LintConfig {
         explicit_path: Option<&Path>,
         cli_profile: Option<Profile>,
         roots: &[PathBuf],
-    ) -> io::Result<Self> {
+        catalog: &RuleCatalog,
+    ) -> io::Result<(Self, Vec<CustomRuleConfig>)> {
         let candidate = match explicit_path {
             Some(path) => Some(path.to_path_buf()),
             None => find_config_near(roots),
         };
-        let mut config = Self::try_default()?;
+        let mut config = Self::try_default(catalog)?;
         let mut explicit_rules = HashMap::new();
+        let mut custom_rules = Vec::new();
         if let Some(path) = candidate {
             let (ignores, custom_specs, root_base_dir) = {
-                let mut loader = ConfigLoader::new(&mut config);
+                let mut loader = ConfigLoader::new(&mut config, catalog);
                 loader.apply_file(&path)?;
                 explicit_rules = loader.explicit_rules;
                 (loader.ignores, loader.custom_specs, loader.root_base_dir)
             };
             config.base_dir = root_base_dir;
             config.excludes = compile_glob_set(&ignores)?;
-            config.custom_rules = compile_custom_rules(custom_specs)?;
+            custom_rules = custom_specs;
         }
         if let Some(profile) = cli_profile {
-            apply_profile_defaults(&mut config, profile, &explicit_rules);
+            apply_profile_defaults(&mut config, catalog, profile, &explicit_rules);
         }
         config.explicit_rule_ids = explicit_rules.into_keys().collect();
-        Ok(config)
+        Ok((config, custom_rules))
     }
+}
 
-    pub fn resolve_for_path(&self, path: &Path, extension: &str) -> ResolvedFileConfig {
+impl FilePolicy for LintConfig {
+    fn resolve_file(&self, path: &Path, extension: &str) -> FilePlan {
         let match_key = normalize_match_key(path, self.base_dir.as_deref());
         let mut state = BlockEvalState {
             rules: self.rules.clone(),
@@ -193,26 +150,24 @@ impl LintConfig {
         }
         state.matched_explicit_files = false;
         apply_matching_blocks(&self.user_config_blocks, &match_key, &mut state);
-        let should_lint_builtin = DEFAULT_TEXT_EXTENSIONS.contains(&extension)
+        let builtin_enabled = is_default_text_extension(extension)
             || state.parser_override.is_some()
             || state.matched_explicit_files;
         let check_max_file_lines =
             !state.in_tests && (state.code_file_lines || state.parser_override.is_some());
-        ResolvedFileConfig {
-            rules: state.rules,
-            allow_doc_unicode: state.allow_doc_unicode,
-            in_tests: state.in_tests,
-            check_max_file_lines,
-            parser_override: state.parser_override,
-            should_lint_builtin,
+        FilePlan {
             match_key,
+            rules: state.rules,
+            parser_override: state.parser_override,
+            builtin_enabled,
+            in_tests: state.in_tests,
+            options: RuleOptions {
+                limits: self.limits.clone(),
+                naming: self.naming.clone(),
+                allow_doc_unicode: state.allow_doc_unicode,
+                check_max_file_lines,
+            },
         }
-    }
-
-    pub fn has_matching_custom_rule(&self, match_key: &str) -> bool {
-        self.custom_rules
-            .iter()
-            .any(|rule| rule.severity != Severity::Off && rule.matches_key(match_key))
     }
 }
 
@@ -265,20 +220,16 @@ fn matches_block_key(block: &CompiledConfigBlock, match_key: &str) -> bool {
     }
 }
 
-fn compile_default_blocks() -> io::Result<Vec<CompiledConfigBlock>> {
+fn compile_default_blocks(catalog: &RuleCatalog) -> io::Result<Vec<CompiledConfigBlock>> {
     let mut blocks = Vec::new();
     for preset_block in default_preset_blocks() {
-        let patterns: Vec<String> = preset_block
-            .files
-            .iter()
-            .map(|glob| (*glob).to_string())
-            .collect();
-        let files = Some(compile_glob_set(&patterns)?);
-        let rules = preset_block
+        let files = Some(compile_glob_set(&preset_block.files)?);
+        let rules: HashMap<String, Severity> = preset_block
             .rules
             .into_iter()
             .map(|(rule_id, severity)| (rule_id.to_string(), severity))
             .collect();
+        validate_rule_ids(&rules, catalog)?;
         blocks.push(CompiledConfigBlock {
             files,
             parser: None,
@@ -293,18 +244,20 @@ fn compile_default_blocks() -> io::Result<Vec<CompiledConfigBlock>> {
 
 struct ConfigLoader<'a> {
     config: &'a mut LintConfig,
+    catalog: &'a RuleCatalog,
     explicit_rules: HashMap<String, Severity>,
     ignores: Vec<String>,
-    custom_specs: Vec<CustomRuleSpec>,
+    custom_specs: Vec<CustomRuleConfig>,
     active_stack: HashSet<PathBuf>,
     loaded_files: HashSet<PathBuf>,
     root_base_dir: Option<PathBuf>,
 }
 
 impl<'a> ConfigLoader<'a> {
-    fn new(config: &'a mut LintConfig) -> Self {
+    fn new(config: &'a mut LintConfig, catalog: &'a RuleCatalog) -> Self {
         Self {
             config,
+            catalog,
             explicit_rules: HashMap::new(),
             ignores: Vec::new(),
             custom_specs: Vec::new(),
@@ -353,8 +306,13 @@ impl<'a> ConfigLoader<'a> {
     fn apply_extends(&mut self, extends_list: &[String], current_file: &Path) -> io::Result<()> {
         let base_dir = current_file.parent().unwrap_or_else(|| Path::new("."));
         for entry in extends_list {
-            if let Some(preset_map) = preset_rules(entry) {
-                for (rule_id, severity) in preset_map {
+            let preset_profile = match entry.as_str() {
+                "preset:core" => Some(Profile::Standard),
+                "preset:strict" => Some(Profile::Strict),
+                _ => None,
+            };
+            if let Some(profile) = preset_profile {
+                for (rule_id, severity) in self.catalog.default_rules(profile) {
                     self.explicit_rules.remove(&rule_id);
                     self.config.rules.insert(rule_id, severity);
                 }
@@ -373,9 +331,9 @@ impl<'a> ConfigLoader<'a> {
 
     fn apply_parsed(&mut self, parsed: RawConfig) -> io::Result<()> {
         let file_rules = parsed.rules.unwrap_or_default();
-        validate_rule_ids(&file_rules)?;
+        validate_rule_ids(&file_rules, self.catalog)?;
         if let Some(profile) = parsed.profile {
-            apply_profile_defaults(self.config, profile, &self.explicit_rules);
+            apply_profile_defaults(self.config, self.catalog, profile, &self.explicit_rules);
         }
         for (rule_id, severity) in file_rules {
             self.config.rules.insert(rule_id.clone(), severity);
@@ -393,15 +351,18 @@ impl<'a> ConfigLoader<'a> {
         for block_spec in parsed.config {
             self.config
                 .user_config_blocks
-                .push(compile_config_block(block_spec)?);
+                .push(compile_config_block(block_spec, self.catalog)?);
         }
         self.custom_specs.extend(parsed.custom_rules);
         Ok(())
     }
 }
 
-fn compile_config_block(spec: ConfigBlockSpec) -> io::Result<CompiledConfigBlock> {
-    validate_rule_ids(&spec.rules)?;
+fn compile_config_block(
+    spec: ConfigBlockSpec,
+    catalog: &RuleCatalog,
+) -> io::Result<CompiledConfigBlock> {
+    validate_rule_ids(&spec.rules, catalog)?;
     let files = if spec.files.is_empty() {
         None
     } else {
@@ -426,9 +387,9 @@ fn compile_config_block(spec: ConfigBlockSpec) -> io::Result<CompiledConfigBlock
     })
 }
 
-fn validate_rule_ids(rules: &HashMap<String, Severity>) -> io::Result<()> {
+fn validate_rule_ids(rules: &HashMap<String, Severity>, catalog: &RuleCatalog) -> io::Result<()> {
     for rule_id in rules.keys() {
-        if !is_known_rule_id(rule_id) {
+        if !catalog.contains(rule_id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("Unknown rule ID '{rule_id}'"),
@@ -440,11 +401,12 @@ fn validate_rule_ids(rules: &HashMap<String, Severity>) -> io::Result<()> {
 
 fn apply_profile_defaults(
     config: &mut LintConfig,
+    catalog: &RuleCatalog,
     profile: Profile,
     explicit_rules: &HashMap<String, Severity>,
 ) {
     config.profile = profile;
-    for (rule_id, severity) in default_rules_for_profile(profile) {
+    for (rule_id, severity) in catalog.default_rules(profile) {
         if !explicit_rules.contains_key(&rule_id) {
             config.rules.insert(rule_id, severity);
         }

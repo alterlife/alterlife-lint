@@ -1,30 +1,6 @@
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LimitsConfig {
-    pub max_file_lines: usize,
-    pub max_function_lines: usize,
-    pub max_statements: usize,
-    pub max_complexity: usize,
-    pub max_cognitive_complexity: usize,
-    pub max_nesting: usize,
-    pub max_params: usize,
-}
-
-impl Default for LimitsConfig {
-    fn default() -> Self {
-        Self {
-            max_file_lines: 500,
-            max_function_lines: 75,
-            max_statements: 30,
-            max_complexity: 10,
-            max_cognitive_complexity: 15,
-            max_nesting: 3,
-            max_params: 5,
-        }
-    }
-}
+use crate::engine::{LimitsConfig, NamingConfig};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -40,9 +16,9 @@ pub struct PartialLimitsConfig {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct NamingConfig {
-    pub allow_identifiers: Vec<String>,
-    pub allow_functions: Vec<String>,
+pub struct RawNamingConfig {
+    allow_identifiers: Vec<String>,
+    allow_functions: Vec<String>,
 }
 
 pub fn merge_limits_config(target: &mut LimitsConfig, incoming: PartialLimitsConfig) {
@@ -59,7 +35,7 @@ pub fn merge_limits_config(target: &mut LimitsConfig, incoming: PartialLimitsCon
     target.max_params = incoming.max_params.unwrap_or(target.max_params);
 }
 
-pub fn merge_naming_config(target: &mut NamingConfig, incoming: NamingConfig) {
+pub fn merge_naming_config(target: &mut NamingConfig, incoming: RawNamingConfig) {
     for identifier in incoming.allow_identifiers {
         if !target.allow_identifiers.contains(&identifier) {
             target.allow_identifiers.push(identifier);

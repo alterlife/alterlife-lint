@@ -4,11 +4,11 @@ mod unused_bindings;
 
 use tree_sitter::{Language, Node};
 
-use crate::discover::file_index::IndexSink;
+use super::symbol_sink::IndexSink;
 
-use super::{Analyzer, BindingSite, SyntaxKinds};
+use super::{BindingSite, LintLanguage, SymbolExtractor, SyntaxGrammar, SyntaxKinds};
 
-/// Rust language analyzer exposing the `Analyzer` interface and syntax taxonomy.
+/// Rust language parser implementing grammar, extraction, and lint-query traits.
 pub struct Rust;
 
 pub static RUST: Rust = Rust;
@@ -40,17 +40,21 @@ const RUST_SYNTAX: SyntaxKinds = SyntaxKinds {
     logical_operator_tokens: &["&&", "||"],
 };
 
-impl Analyzer for Rust {
+impl SyntaxGrammar for Rust {
     fn grammar(&self) -> Language {
         tree_sitter_rust::LANGUAGE.into()
     }
+}
 
-    fn syntax(&self) -> &'static SyntaxKinds {
-        &RUST_SYNTAX
-    }
-
+impl SymbolExtractor for Rust {
     fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>) {
         symbol_extract::extract_ast(root, sink);
+    }
+}
+
+impl LintLanguage for Rust {
+    fn syntax(&self) -> &'static SyntaxKinds {
+        &RUST_SYNTAX
     }
 
     fn has_boolean_return(&self, node: Node<'_>, bytes: &[u8]) -> bool {

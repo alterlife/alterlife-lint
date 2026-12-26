@@ -3,8 +3,10 @@ use super::{ParserKind, SourceUnit};
 const SCRIPT_OPEN_PREFIX: &str = "<script";
 const SCRIPT_CLOSE_TAG: &str = "</script>";
 
+pub const MARKUP_EXTENSIONS: &[&str] = &["astro", "svelte"];
+
 pub fn is_markup_extension(extension: &str) -> bool {
-    extension == "astro" || extension == "svelte"
+    MARKUP_EXTENSIONS.contains(&extension)
 }
 
 /// Extracts Astro frontmatter and executable `<script>` spans from `.astro` / `.svelte` files.

@@ -3,13 +3,17 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::config::Profile;
+use crate::config::{CustomRuleConfig, LintConfig};
+use crate::engine::{LintReport, Profile, RuleCatalog, RuleRegistry};
+use crate::file_discovery::collect_target_files;
+use crate::rules::regex_rule::{compile_custom_rules, RegexRuleSpec};
 
 mod config;
 mod discover;
+mod engine;
 mod file_discovery;
-mod lint;
 mod parsers;
+mod rules;
 
 #[derive(Parser)]
 #[command(
@@ -33,6 +37,21 @@ enum LintFormat {
     Json,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum CliProfile {
+    Strict,
+    Standard,
+}
+
+impl From<CliProfile> for Profile {
+    fn from(profile: CliProfile) -> Self {
+        match profile {
+            CliProfile::Strict => Profile::Strict,
+            CliProfile::Standard => Profile::Standard,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Commands {
     Index {
@@ -47,7 +66,7 @@ enum Commands {
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long, value_enum)]
-        profile: Option<Profile>,
+        profile: Option<CliProfile>,
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
@@ -65,7 +84,12 @@ fn main() -> ExitCode {
             config: config_path,
             profile,
             paths,
-        } => run_lint_command(format, config_path.as_deref(), profile, &paths),
+        } => run_lint_command(
+            format,
+            config_path.as_deref(),
+            profile.map(Profile::from),
+            &paths,
+        ),
     }
 }
 
@@ -88,7 +112,7 @@ fn run_lint_command(
     profile: Option<Profile>,
     paths: &[PathBuf],
 ) -> ExitCode {
-    match lint::run_lint(paths, config_path, profile) {
+    match execute_lint(paths, config_path, profile) {
         Ok(report) => print_lint_report(format, &report),
         Err(error) => {
             eprintln!("Error running lint: {error}");
@@ -97,7 +121,33 @@ fn run_lint_command(
     }
 }
 
-fn print_lint_report(format: LintFormat, report: &lint::LintReport) -> ExitCode {
+fn execute_lint(
+    paths: &[PathBuf],
+    config_path: Option<&Path>,
+    profile: Option<Profile>,
+) -> std::io::Result<LintReport> {
+    let builtin_rules = rules::builtin_rules();
+    let catalog = RuleCatalog::from_rules(&builtin_rules);
+    let (config, custom_configs) = LintConfig::load(config_path, profile, paths, &catalog)?;
+    let custom_specs = custom_configs.into_iter().map(to_regex_rule_spec).collect();
+    let custom_rules = compile_custom_rules(custom_specs)?;
+    let files = collect_target_files(paths, &config.excludes, config.base_dir.as_deref())?;
+    let registry = RuleRegistry::new(catalog, builtin_rules, custom_rules);
+    engine::run_lint(&files, &registry, &config)
+}
+
+fn to_regex_rule_spec(config: CustomRuleConfig) -> RegexRuleSpec {
+    RegexRuleSpec {
+        id: config.id,
+        match_kind: config.match_kind,
+        severity: config.severity,
+        message: config.message,
+        files: config.files,
+        pattern: config.pattern,
+    }
+}
+
+fn print_lint_report(format: LintFormat, report: &LintReport) -> ExitCode {
     if format == LintFormat::Json {
         return print_json_report(report);
     }
@@ -109,7 +159,7 @@ fn print_lint_report(format: LintFormat, report: &lint::LintReport) -> ExitCode 
     }
 }
 
-fn print_json_report(report: &lint::LintReport) -> ExitCode {
+fn print_json_report(report: &LintReport) -> ExitCode {
     match serde_json::to_string_pretty(&report.diagnostics) {
         Ok(json) => {
             println!("{json}");
@@ -126,7 +176,7 @@ fn print_json_report(report: &lint::LintReport) -> ExitCode {
     }
 }
 
-fn print_text_report(report: &lint::LintReport) {
+fn print_text_report(report: &LintReport) {
     for diagnostic in &report.diagnostics {
         eprintln!(
             "{}:{}:{}: [{}] {} ({})",

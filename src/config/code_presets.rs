@@ -1,36 +1,8 @@
-use std::collections::HashMap;
+use crate::engine::Severity;
+use crate::parsers::embedded_scripts::MARKUP_EXTENSIONS;
+use crate::parsers::{code_extensions, is_code_extension};
 
-use super::{Profile, Severity};
-
-pub const CORE_ERROR_RULES: &[&str] = &[
-    "hygiene/syntax",
-    "text/ascii",
-    "hygiene/no-todo",
-    "hygiene/no-suppression",
-    "naming/transition-id",
-    "naming/gof-pattern",
-];
-
-pub const STRICT_QUALITY_RULES: &[&str] = &[
-    "text/max-file-lines",
-    "complexity/max-function-lines",
-    "complexity/max-statements",
-    "complexity/max-cyclomatic",
-    "complexity/max-cognitive",
-    "complexity/max-nesting",
-    "complexity/max-params",
-    "hygiene/no-commented-code",
-    "hygiene/no-narration-comment",
-    "naming/vague-id",
-    "naming/abbreviated-id",
-    "naming/vague-function",
-    "naming/boolean-predicate",
-    "naming/ticket-test",
-    "naming/single-letter-id",
-    "hygiene/unused-private-fn",
-];
-
-pub const TEST_FILE_GLOBS: &[&str] = &[
+const TEST_FILE_GLOBS: &[&str] = &[
     "**/tests/**",
     "**/tests.rs",
     "**/*_test.rs",
@@ -40,90 +12,62 @@ pub const TEST_FILE_GLOBS: &[&str] = &[
     "**/test_*",
 ];
 
-pub const CODE_FILE_GLOBS: &[&str] = &[
-    "**/*.rs",
-    "**/*.ts",
-    "**/*.mts",
-    "**/*.cts",
-    "**/*.tsx",
-    "**/*.js",
-    "**/*.mjs",
-    "**/*.cjs",
-    "**/*.jsx",
-    "**/*.py",
-    "**/*.astro",
-    "**/*.svelte",
-];
+const MARKDOWN_GLOBS: &[&str] = &["**/*.md"];
 
-pub const EMBEDDED_SCRIPT_GLOBS: &[&str] = &["**/*.astro", "**/*.svelte"];
-
-pub const MARKDOWN_GLOBS: &[&str] = &["**/*.md"];
-
-pub const DEFAULT_TEXT_EXTENSIONS: &[&str] = &[
-    "rs", "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx", "py", "json", "md", "yml", "yaml",
-    "toml", "css", "astro", "svelte",
-];
+const NON_CODE_TEXT_EXTENSIONS: &[&str] = &["json", "md", "yml", "yaml", "toml", "css"];
 
 pub struct PresetBlock {
-    pub files: &'static [&'static str],
+    pub files: Vec<String>,
     pub rules: Vec<(&'static str, Severity)>,
     pub allow_doc_unicode: Option<bool>,
     pub test_scope: Option<bool>,
     pub check_max_file_lines: Option<bool>,
 }
 
-pub fn is_known_rule_id(rule_id: &str) -> bool {
-    CORE_ERROR_RULES.contains(&rule_id) || STRICT_QUALITY_RULES.contains(&rule_id)
+pub fn is_default_text_extension(extension: &str) -> bool {
+    is_code_extension(extension) || NON_CODE_TEXT_EXTENSIONS.contains(&extension)
 }
 
-pub fn default_rules_for_profile(profile: Profile) -> HashMap<String, Severity> {
-    let mut rules = HashMap::new();
-    for rule in CORE_ERROR_RULES {
-        rules.insert((*rule).to_string(), Severity::Error);
-    }
-    let quality_severity = match profile {
-        Profile::Strict => Severity::Error,
-        Profile::Standard => Severity::Warn,
-    };
-    for rule in STRICT_QUALITY_RULES {
-        rules.insert((*rule).to_string(), quality_severity);
-    }
-    rules
+fn owned_globs(patterns: &[&str]) -> Vec<String> {
+    patterns.iter().map(|glob| (*glob).to_string()).collect()
 }
 
-pub fn preset_rules(name: &str) -> Option<HashMap<String, Severity>> {
-    match name {
-        "preset:core" => Some(default_rules_for_profile(Profile::Standard)),
-        "preset:strict" => Some(default_rules_for_profile(Profile::Strict)),
-        _ => None,
-    }
+fn extension_globs(extensions: &[&str]) -> Vec<String> {
+    extensions
+        .iter()
+        .map(|extension| format!("**/*.{extension}"))
+        .collect()
+}
+
+fn code_file_globs() -> Vec<String> {
+    extension_globs(&code_extensions())
 }
 
 pub fn default_preset_blocks() -> Vec<PresetBlock> {
     vec![
         PresetBlock {
-            files: CODE_FILE_GLOBS,
+            files: code_file_globs(),
             rules: Vec::new(),
             allow_doc_unicode: None,
             test_scope: None,
             check_max_file_lines: Some(true),
         },
         PresetBlock {
-            files: MARKDOWN_GLOBS,
+            files: owned_globs(MARKDOWN_GLOBS),
             rules: Vec::new(),
             allow_doc_unicode: Some(true),
             test_scope: None,
             check_max_file_lines: None,
         },
         PresetBlock {
-            files: EMBEDDED_SCRIPT_GLOBS,
+            files: extension_globs(MARKUP_EXTENSIONS),
             rules: vec![("hygiene/unused-private-fn", Severity::Off)],
             allow_doc_unicode: None,
             test_scope: None,
             check_max_file_lines: None,
         },
         PresetBlock {
-            files: TEST_FILE_GLOBS,
+            files: owned_globs(TEST_FILE_GLOBS),
             rules: Vec::new(),
             allow_doc_unicode: None,
             test_scope: Some(true),

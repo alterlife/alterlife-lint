@@ -1,20 +1,26 @@
-use crate::lint::rule_registry::{LintEvent, Rule, RuleContext, RuleMeta, Subscriptions};
-use crate::lint::{Diagnostic, LintSession, SourcePos};
+use crate::engine::{
+    Diagnostic, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions, TestScope,
+};
 
-const ASCII_IDS: &[&str] = &["text/ascii"];
-const MAX_FILE_LINES_IDS: &[&str] = &["text/max-file-lines"];
+const ASCII_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
+    "text/ascii",
+    Severity::Error,
+    Severity::Error,
+    TestScope::Enforced,
+)];
 
-pub static ASCII_RULE: AsciiRule = AsciiRule;
-pub static MAX_FILE_LINES_RULE: MaxFileLinesRule = MaxFileLinesRule;
+const MAX_FILE_LINES_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
+    "text/max-file-lines",
+    Severity::Error,
+    Severity::Warn,
+    TestScope::Skipped,
+)];
 
 pub struct AsciiRule;
 
 impl Rule for AsciiRule {
-    fn meta(&self) -> RuleMeta {
-        RuleMeta {
-            rule_ids: ASCII_IDS,
-            skip_in_test_scope: false,
-        }
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        ASCII_DESCRIPTORS
     }
 
     fn subscriptions(&self) -> Subscriptions {
@@ -28,19 +34,20 @@ impl Rule for AsciiRule {
         let LintEvent::File(file_event) = event else {
             return;
         };
-        let allow_doc_unicode = context.file_config.allow_doc_unicode;
-        check_ascii(file_event.content, allow_doc_unicode, context, out);
+        check_ascii(
+            file_event.content,
+            context.options.allow_doc_unicode,
+            context,
+            out,
+        );
     }
 }
 
 pub struct MaxFileLinesRule;
 
 impl Rule for MaxFileLinesRule {
-    fn meta(&self) -> RuleMeta {
-        RuleMeta {
-            rule_ids: MAX_FILE_LINES_IDS,
-            skip_in_test_scope: true,
-        }
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        MAX_FILE_LINES_DESCRIPTORS
     }
 
     fn subscriptions(&self) -> Subscriptions {
@@ -54,27 +61,26 @@ impl Rule for MaxFileLinesRule {
         let LintEvent::File(file_event) = event else {
             return;
         };
-        if !context.file_config.check_max_file_lines {
+        if !context.options.check_max_file_lines {
             return;
         }
-        let mut session =
-            LintSession::with_resolved(context.config, file_event.path, context.file_config);
-        check_file_line_limit(file_event.content, &mut session);
-        out.extend(session.diagnostics);
+        check_file_line_limit(file_event.content, context, out);
     }
 }
 
-pub fn check_file_line_limit(content: &str, session: &mut LintSession<'_>) {
+fn check_file_line_limit(content: &str, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
     let active = content
         .lines()
         .filter(|line| !line.trim().is_empty())
         .count();
-    let max_lines = session.config.limits.max_file_lines;
+    let max_lines = context.options.limits.max_file_lines;
     if active > max_lines {
-        session.emit(
-            SourcePos { line: 1, column: 1 },
+        context.emit(
+            1,
+            1,
             "text/max-file-lines",
             format!("File has {active} non-blank lines (max {max_lines})"),
+            out,
         );
     }
 }
@@ -223,27 +229,29 @@ fn check_ascii(
 mod tests {
     use std::path::Path;
 
-    use crate::config::{LintConfig, Severity};
-    use crate::lint::rule_registry::FileEvent;
+    use crate::engine::{FileEvent, Profile, RuleCatalog, RuleOptions};
 
     use super::*;
 
+    fn test_catalog() -> RuleCatalog {
+        let rules: Vec<Box<dyn Rule>> = vec![Box::new(AsciiRule), Box::new(MaxFileLinesRule)];
+        RuleCatalog::from_rules(&rules)
+    }
+
     #[test]
-    fn enforces_ascii_doc_unicode_via_config_blocks_without_hardcoded_extension() {
-        let config = LintConfig::default();
-        let md_resolved = config.resolve_for_path(Path::new("README.md"), "md");
-        let md_context = RuleContext {
-            config: &config,
-            file_config: &md_resolved,
-            path: Path::new("README.md"),
-            analyzer: None,
-            in_tests: false,
+    fn allows_doc_unicode_symbols_only_when_enabled() {
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let md_options = RuleOptions {
+            allow_doc_unicode: true,
+            ..RuleOptions::default()
         };
+        let md_context =
+            RuleContext::for_test(Path::new("README.md"), None, &md_options, &rules, &catalog);
         let mut md_out = Vec::new();
-        ASCII_RULE.on_event(
+        AsciiRule.on_event(
             LintEvent::File(FileEvent {
                 content: "ok \u{2192} done \u{2500}\u{2014}end",
-                path: Path::new("README.md"),
             }),
             &md_context,
             &mut md_out,
@@ -252,31 +260,32 @@ mod tests {
         assert_eq!(md_out[0].rule, "text/ascii");
         assert!(md_out[0].message.contains("U+2014"));
 
-        let rs_resolved = config.resolve_for_path(Path::new("demo.rs"), "rs");
-        let rs_context = RuleContext {
-            config: &config,
-            file_config: &rs_resolved,
-            path: Path::new("demo.rs"),
-            analyzer: None,
-            in_tests: false,
-        };
+        let rs_options = RuleOptions::default();
+        let rs_context =
+            RuleContext::for_test(Path::new("demo.rs"), None, &rs_options, &rules, &catalog);
         let mut rs_out = Vec::new();
-        ASCII_RULE.on_event(
+        AsciiRule.on_event(
             LintEvent::File(FileEvent {
                 content: "// \u{2192}\n",
-                path: Path::new("demo.rs"),
             }),
             &rs_context,
             &mut rs_out,
         );
         assert_eq!(rs_out.len(), 1);
         assert!(rs_out[0].message.contains("U+2192"));
+    }
 
+    #[test]
+    fn accepts_valid_emoji_sequences_and_rejects_lone_modifiers() {
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let rs_options = RuleOptions::default();
+        let rs_context =
+            RuleContext::for_test(Path::new("demo.rs"), None, &rs_options, &rules, &catalog);
         let mut emoji_out = Vec::new();
-        ASCII_RULE.on_event(
+        AsciiRule.on_event(
             LintEvent::File(FileEvent {
                 content: "let badge = \"\u{1F680} \u{2705} \u{1F1EE}\u{1F1F3} \u{1F469}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3} \u{2764}\u{FE0F} \u{1F44D}\u{1F3FD}\";\n",
-                path: Path::new("demo.rs"),
             }),
             &rs_context,
             &mut emoji_out,
@@ -296,10 +305,9 @@ mod tests {
             "\u{1FA00}\n",
         ] {
             let mut rejected = Vec::new();
-            ASCII_RULE.on_event(
+            AsciiRule.on_event(
                 LintEvent::File(FileEvent {
                     content: bad_sample,
-                    path: Path::new("demo.rs"),
                 }),
                 &rs_context,
                 &mut rejected,
@@ -310,22 +318,48 @@ mod tests {
 
     #[test]
     fn errors_in_strict_and_warns_in_standard_when_active_lines_exceed_limit() {
-        let mut config = LintConfig::default();
-        config.limits.max_file_lines = 3;
-        let resolved = config.resolve_for_path(Path::new("demo.rs"), "rs");
-        let mut session = LintSession::with_resolved(&config, Path::new("demo.rs"), &resolved);
-        check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut session);
-        assert_eq!(session.diagnostics.len(), 1);
-        assert_eq!(session.diagnostics[0].rule, "text/max-file-lines");
-        assert_eq!(session.diagnostics[0].severity, Severity::Error);
+        let catalog = test_catalog();
+        let mut options = RuleOptions {
+            check_max_file_lines: true,
+            ..RuleOptions::default()
+        };
+        options.limits.max_file_lines = 3;
+        let strict_rules = catalog.default_rules(Profile::Strict);
+        let strict_context = RuleContext::for_test(
+            Path::new("demo.rs"),
+            None,
+            &options,
+            &strict_rules,
+            &catalog,
+        );
+        let mut strict_out = Vec::new();
+        MaxFileLinesRule.on_event(
+            LintEvent::File(FileEvent {
+                content: "one\n\ntwo\nthree\nfour\n",
+            }),
+            &strict_context,
+            &mut strict_out,
+        );
+        assert_eq!(strict_out.len(), 1);
+        assert_eq!(strict_out[0].rule, "text/max-file-lines");
+        assert_eq!(strict_out[0].severity, Severity::Error);
 
-        config
-            .rules
-            .insert("text/max-file-lines".to_string(), Severity::Warn);
-        let warn_resolved = config.resolve_for_path(Path::new("demo.rs"), "rs");
-        let mut standard_session =
-            LintSession::with_resolved(&config, Path::new("demo.rs"), &warn_resolved);
-        check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut standard_session);
-        assert_eq!(standard_session.diagnostics[0].severity, Severity::Warn);
+        let standard_rules = catalog.default_rules(Profile::Standard);
+        let standard_context = RuleContext::for_test(
+            Path::new("demo.rs"),
+            None,
+            &options,
+            &standard_rules,
+            &catalog,
+        );
+        let mut standard_out = Vec::new();
+        MaxFileLinesRule.on_event(
+            LintEvent::File(FileEvent {
+                content: "one\n\ntwo\nthree\nfour\n",
+            }),
+            &standard_context,
+            &mut standard_out,
+        );
+        assert_eq!(standard_out[0].severity, Severity::Warn);
     }
 }

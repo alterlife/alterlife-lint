@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::discover::file_index::{field_text, node_text, IndexSink};
+use crate::parsers::symbol_sink::{field_text, node_text, IndexSink};
 
 const RUST_SYMBOL_KINDS: &[(&str, &str)] = &[
     ("function_item", "function"),

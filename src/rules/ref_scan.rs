@@ -1,14 +1,15 @@
 use tree_sitter::Node;
 
-use crate::lint::AstContext;
+use crate::parsers::LintLanguage;
 
 pub(super) fn visit_ref_idents(
     node: Node<'_>,
-    ast_ctx: &AstContext<'_>,
+    language: &dyn LintLanguage,
+    bytes: &[u8],
     mut on_ref: impl FnMut(&str),
 ) {
-    if is_macro_format_string(node, ast_ctx) {
-        if let Ok(raw) = node.utf8_text(ast_ctx.bytes) {
+    if is_macro_format_string(node, language) {
+        if let Ok(raw) = node.utf8_text(bytes) {
             for_each_braced_ident(raw, &mut on_ref);
         }
         return;
@@ -19,20 +20,16 @@ pub(super) fn visit_ref_idents(
     let Some(parent) = node.parent() else {
         return;
     };
-    if ast_ctx.analyzer.is_binding_identifier(node, parent)
-        || ast_ctx.analyzer.is_non_value_ref(node, parent)
-    {
+    if language.is_binding_identifier(node, parent) || language.is_non_value_ref(node, parent) {
         return;
     }
-    if let Ok(name) = node.utf8_text(ast_ctx.bytes) {
+    if let Ok(name) = node.utf8_text(bytes) {
         on_ref(name);
     }
 }
 
-fn is_macro_format_string(node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
-    ast_ctx.analyzer.has_format_string_refs()
-        && node.kind() == "string_literal"
-        && is_inside_macro(node)
+fn is_macro_format_string(node: Node<'_>, language: &dyn LintLanguage) -> bool {
+    language.has_format_string_refs() && node.kind() == "string_literal" && is_inside_macro(node)
 }
 
 fn is_ref_node_kind(kind: &str) -> bool {
