@@ -72,6 +72,23 @@ impl<'a> LintSession<'a> {
         if severity == Severity::Off {
             return;
         }
+        self.push_diagnostic(position, rule, severity, message);
+    }
+
+    pub fn emit_review(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
+        if self.resolved.severity(rule) == Severity::Off {
+            return;
+        }
+        self.push_diagnostic(position, rule, Severity::Review, message);
+    }
+
+    fn push_diagnostic(
+        &mut self,
+        position: SourcePos,
+        rule: &str,
+        severity: Severity,
+        message: impl Into<String>,
+    ) {
         self.diagnostics.push(Diagnostic {
             path: self.path.to_string_lossy().into_owned(),
             line: position.line,

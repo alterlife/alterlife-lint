@@ -9,7 +9,7 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
             .named_child(0)
             .is_some_and(|target| target.id() == node.id());
     }
-    if parent.kind() == "assignment" {
+    if matches!(parent.kind(), "assignment" | "for_statement") {
         return parent
             .child_by_field_name("left")
             .is_some_and(|target| target.id() == node.id());

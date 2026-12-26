@@ -2,7 +2,7 @@
 
 Back to [README](../../README.md) | [All rules](../rules.md)
 
-Exact word and prefix lists live in [identifier_naming.rs](../../src/lint/rules/identifier_naming.rs). Allowlist repo-wide conventions under `[naming]` in `alterlife-lint.toml`.
+Exact word and prefix lists live in [naming_terms.rs](../../src/lint/rules/naming_terms.rs). Allowlist repo-wide conventions under `[naming]` in `alterlife-lint.toml`.
 
 ## `naming/vague-function`
 
@@ -162,16 +162,21 @@ Allowlist documented repo-wide conventions (such as `ctx` in Go) under `[naming]
 `Strict: error` | `Standard: warn` | `Tests: enforced`
 
 ### What it does
-Flags one-letter binding identifiers outside `for` loops unless named `_` (or allowlisted via `[naming].allow_identifiers`).
+Flags one-letter binding identifiers unless named `_` (or allowlisted via `[naming].allow_identifiers`). For `i`, `j`, and `k` declared in a `for` loop header (not in the loop body, `else` clause, closures, or function parameters), emits severity `review` (exits `0`) instead of `error` or `warn`, unless the rule is `"off"`.
 
 ### Why is this bad?
-Single-letter names carry no domain meaning at the line where they are read.
+Single-letter names carry no domain meaning at the line where they are read. Short index counters (`i`, `j`, `k`) in `for` headers can be clear in small loops, so they surface as `review` for a human or LLM reviewer to judge in context.
 
 ### Example
 
 ```rust
-// Bad
+// Bad (error)
 let items: Vec<_> = lines.iter().map(|l| l.trim()).collect();
+
+// Review (for-loop header i, j, k)
+for i in 0..rows.len() {
+    process_row(&rows[i]);
+}
 
 // Good
 let items: Vec<_> = lines.iter().map(|line| line.trim()).collect();

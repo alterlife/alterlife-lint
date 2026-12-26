@@ -34,6 +34,7 @@ pub enum Profile {
 pub enum Severity {
     Error,
     Warn,
+    Review,
     Off,
 }
 
@@ -42,6 +43,7 @@ impl Severity {
         match self {
             Severity::Error => "error",
             Severity::Warn => "warn",
+            Severity::Review => "review",
             Severity::Off => "off",
         }
     }

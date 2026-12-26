@@ -1,50 +1,13 @@
 use tree_sitter::Node;
 
+use super::naming_terms::{
+    ABBREVIATED_IDENTIFIERS, ALLOWED_SINGLE_LETTER_IDS, BOOL_PREDICATE_PREFIXES,
+    LOOP_REVIEW_SINGLE_LETTER_IDS, TICKET_TEST_MARKERS, TRANSITION_PREFIXES, VAGUE_CAMEL_PREFIXES,
+    VAGUE_FUNCTION_EXACT, VAGUE_FUNCTION_PREFIXES, VAGUE_IDENTIFIERS,
+};
 use crate::lint::bool_return::has_inferred_boolean_return;
 use crate::lint::{AstContext, LintSession, SourcePos};
 use crate::parsers::Analyzer;
-
-const VAGUE_IDENTIFIERS: &[&str] = &[
-    "data", "result", "item", "val", "tmp", "obj", "info", "stuff", "misc", "ret", "res", "arr",
-    "str", "num", "cb", "el", "mgr",
-];
-
-const ABBREVIATED_IDENTIFIERS: &[&str] = &[
-    "diag", "diags", "cfg", "ctx", "msg", "pos", "src", "err", "opt", "alt", "cons", "stmt",
-    "stmts", "cond", "blk", "cand", "pat", "kw", "ch", "cp", "rel", "mac", "seg", "sym", "imp",
-    "sess", "attr", "comp", "dir", "ext", "cat", "txt", "req", "resp", "env", "cur", "prev",
-    "recv", "expr", "decl", "arg", "args", "cnt", "idx", "buf",
-];
-
-const ALLOWED_SINGLE_LETTER_IDS: &[&str] = &["_"];
-
-const VAGUE_FUNCTION_EXACT: &[&str] = &[
-    "handle",
-    "process",
-    "manage",
-    "helper",
-    "helpers",
-    "util",
-    "utils",
-    "misc",
-    "do_work",
-    "run_helper",
-];
-
-const VAGUE_FUNCTION_PREFIXES: &[&str] = &[
-    "handle_", "process_", "manage_", "do_", "helper_", "util_", "misc_",
-];
-
-const VAGUE_CAMEL_PREFIXES: &[&str] = &["handle", "process", "manage", "do", "helper", "util"];
-
-const BOOL_PREDICATE_PREFIXES: &[&str] = &[
-    "is", "has", "can", "should", "needs", "allows", "contains", "matches", "supports", "exists",
-    "equals", "starts", "ends", "validate", "check", "verify", "test", "in", "looks",
-];
-
-const TRANSITION_PREFIXES: &[&str] = &[
-    "old_", "v2_", "temp_", "tmp_", "legacy_", "compat_", "patch_",
-];
 
 pub fn check_function_name(
     node: Node<'_>,
@@ -219,10 +182,17 @@ fn check_identifier_hygiene(
             format!("Abbreviated identifier '{name}' is unclear out of context; spell out the full word or allowlist a repo convention"),
         );
     }
-    if name.len() != 1
-        || ALLOWED_SINGLE_LETTER_IDS.contains(&name)
-        || is_loop_variable(node, ast_ctx.analyzer)
+    if name.len() != 1 || ALLOWED_SINGLE_LETTER_IDS.contains(&name) {
+        return;
+    }
+    if LOOP_REVIEW_SINGLE_LETTER_IDS.contains(&name)
+        && is_loop_header_variable(node, ast_ctx.analyzer)
     {
+        session.emit_review(
+            position,
+            "naming/single-letter-id",
+            format!("Loop variable '{name}' is short; confirm it is clear in context or spell out what it represents"),
+        );
         return;
     }
     session.emit(
@@ -245,17 +215,23 @@ fn is_banned_gof_suffix(name: &str) -> bool {
         .any(|suffix| name.ends_with(suffix))
 }
 
-fn is_loop_variable(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
+fn is_loop_header_variable(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
     let syntax = analyzer.syntax();
-    let mut current = node.parent();
-    while let Some(parent) = current {
+    let mut child = node;
+    while let Some(parent) = child.parent() {
         if syntax.is_loop(parent.kind()) {
-            return true;
+            let in_body = parent
+                .child_by_field_name("body")
+                .is_some_and(|body| body.id() == child.id());
+            let in_alternative = parent
+                .child_by_field_name("alternative")
+                .is_some_and(|alternative| alternative.id() == child.id());
+            return !in_body && !in_alternative;
         }
         if syntax.is_function(parent.kind()) {
-            break;
+            return false;
         }
-        current = parent.parent();
+        child = parent;
     }
     false
 }
@@ -272,8 +248,6 @@ pub fn is_binding_identifier_node(node: Node<'_>, analyzer: &dyn Analyzer) -> bo
     };
     analyzer.is_binding_identifier(node, parent)
 }
-
-const TICKET_TEST_MARKERS: &[&str] = &["issue", "bug", "ticket", "pr", "gh", "jira"];
 
 fn is_ticket_test_name(name: &str) -> bool {
     let raw = name.as_bytes();
@@ -312,6 +286,11 @@ fn starts_with_optional_sep_digit(tail: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{LintConfig, Severity};
+    use crate::parsers::ecmascript::TYPESCRIPT;
+    use crate::parsers::parse_source;
+    use crate::parsers::python::PYTHON;
+    use crate::parsers::rust::RUST;
 
     #[test]
     fn checks_predicate_word_boundaries_vague_verbs_and_banned_names() {
@@ -340,10 +319,6 @@ mod tests {
 
     #[test]
     fn flags_abbreviations_single_letters_and_rust_closures() {
-        use crate::config::LintConfig;
-        use crate::parsers::parse_source;
-        use crate::parsers::rust::RUST;
-
         let config = LintConfig::default();
         let rs_source = "fn run(items: &[i32]) { let _ = items.iter().map(|diag| diag); let _ = items.iter().map(|a| a); let _ = items.iter().map(|mut c| c); let _ = items.iter().map(|&z| z); let _ = items.iter().map(|ref k| k); let _ = items.iter().map(|typed: A| typed); let _ = [(1, 2)].iter().map(|(x, _)| x); }\n";
         let rs_tree = parse_source(&RUST, rs_source).unwrap();
@@ -397,10 +372,6 @@ mod tests {
 
     #[test]
     fn exempts_tmp_path_only_in_tests_and_flags_abbreviations_in_tests() {
-        use crate::config::LintConfig;
-        use crate::parsers::parse_source;
-        use crate::parsers::python::PYTHON;
-
         let config = LintConfig::default();
         let py_source = "def test_case(tmp_path):\n    cfg = tmp_path\n    return cfg\n";
         let py_tree = parse_source(&PYTHON, py_source).unwrap();
@@ -450,5 +421,106 @@ mod tests {
             .iter()
             .any(|diagnostic| diagnostic.rule == "naming/transition-id"
                 && diagnostic.message.contains("tmp_path")));
+    }
+
+    fn collect_binding_diagnostics(
+        analyzer: &'static dyn Analyzer,
+        path: &str,
+        source: &str,
+        config: &crate::config::LintConfig,
+    ) -> Vec<(crate::config::Severity, String)> {
+        let tree = crate::parsers::parse_source(analyzer, source).unwrap();
+        let resolved = config.resolve_for_path(std::path::Path::new(path), "");
+        let mut session = LintSession::with_resolved(config, std::path::Path::new(path), &resolved);
+        let context = AstContext {
+            analyzer,
+            bytes: source.as_bytes(),
+            line_offset: 0,
+            in_tests: false,
+        };
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if is_binding_identifier_node(node, analyzer) {
+                let position = SourcePos {
+                    line: node.start_position().row + 1,
+                    column: node.start_position().column + 1,
+                };
+                check_binding_identifier(node, &context, position, &mut session);
+            }
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        session
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| (diagnostic.severity, diagnostic.message))
+            .collect()
+    }
+
+    #[test]
+    fn emits_review_for_ijk_in_for_headers_only_and_respects_off() {
+        let config = LintConfig::default();
+        let rs_hits = collect_binding_diagnostics(
+            &RUST,
+            "loop.rs",
+            "fn demo(rows: &[Vec<u8>]) { for i in 0..rows.len() { let a = i; let _ = a; for j in 0..rows[i].len() { let i = j; let _ = i; } } for x in rows { let _ = x; } }\n",
+            &config,
+        );
+        assert!(rs_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Review && message.contains("'i'")));
+        assert!(rs_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Review && message.contains("'j'")));
+        assert!(rs_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Error && message.contains("'a'")));
+        assert!(rs_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Error && message.contains("'i'")));
+        assert!(rs_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Error && message.contains("'x'")));
+
+        let py_hits = collect_binding_diagnostics(
+            &PYTHON,
+            "loop.py",
+            "def demo(rows):\n    for k in range(len(rows)):\n        z = k\n    else:\n        i = 0\n",
+            &config,
+        );
+        assert!(py_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Review && message.contains("'k'")));
+        assert!(py_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Error && message.contains("'z'")));
+        assert!(py_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Error && message.contains("'i'")));
+
+        let ts_hits = collect_binding_diagnostics(
+            &TYPESCRIPT,
+            "loop.ts",
+            "function demo(limit: number): void { for (let i = 0; i < limit; i++) { const q = i; void q; } }\n",
+            &config,
+        );
+        assert!(ts_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Review && message.contains("'i'")));
+        assert!(ts_hits
+            .iter()
+            .any(|(severity, message)| *severity == Severity::Error && message.contains("'q'")));
+
+        let mut off_config = LintConfig::default();
+        off_config
+            .rules
+            .insert("naming/single-letter-id".to_string(), Severity::Off);
+        assert!(collect_binding_diagnostics(
+            &RUST,
+            "loop.rs",
+            "fn demo() { for i in 0..2 { let _ = i; } }\n",
+            &off_config,
+        )
+        .is_empty());
     }
 }

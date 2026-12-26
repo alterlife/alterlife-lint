@@ -127,15 +127,15 @@ fn print_json_report(report: &lint::LintReport) -> ExitCode {
 }
 
 fn print_text_report(report: &lint::LintReport) {
-    for diag in &report.diagnostics {
+    for diagnostic in &report.diagnostics {
         eprintln!(
             "{}:{}:{}: [{}] {} ({})",
-            diag.path,
-            diag.line,
-            diag.column,
-            diag.rule,
-            diag.message,
-            diag.severity.as_str()
+            diagnostic.path,
+            diagnostic.line,
+            diagnostic.column,
+            diagnostic.rule,
+            diagnostic.message,
+            diagnostic.severity.as_str()
         );
     }
 }

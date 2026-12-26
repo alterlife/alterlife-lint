@@ -42,4 +42,4 @@ Back to [README](../README.md) for install, supported languages, native linter e
 | [`naming/gof-pattern`](rules/naming.md#naminggof-pattern) | `error` / `error` | -- | enforced | Flags `*Factory`, `*Strategy`, `*Adapter`, `*Manager`, and `*Helper` names |
 | [`naming/vague-id`](rules/naming.md#namingvague-id) | `error` / `warn` | -- | enforced | Flags placeholder names (`data`, `result`, `item`, `val`, `tmp`, `obj`, ...) |
 | [`naming/abbreviated-id`](rules/naming.md#namingabbreviated-id) | `error` / `warn` | -- | enforced | Flags abbreviated names (`cfg`, `ctx`, `diag`, `err`, `msg`, ...) |
-| [`naming/single-letter-id`](rules/naming.md#namingsingle-letter-id) | `error` / `warn` | -- | enforced | Flags 1-letter bindings outside `for` loops (except `_`) |
+| [`naming/single-letter-id`](rules/naming.md#namingsingle-letter-id) | `error` / `warn` | -- | enforced | Flags 1-letter bindings except `_`; emits `review` for `i`/`j`/`k` in `for` loop headers |

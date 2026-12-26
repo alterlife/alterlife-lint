@@ -1,6 +1,7 @@
 pub mod code_hygiene;
 pub mod complexity_limits;
 pub mod identifier_naming;
+mod naming_terms;
 pub mod text_encoding;
 pub mod unused_code;
 

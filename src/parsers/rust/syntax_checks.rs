@@ -36,6 +36,7 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
         parent.kind(),
         "let_declaration"
             | "let_condition"
+            | "for_expression"
             | "parameter"
             | "function_item"
             | "struct_item"

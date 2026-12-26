@@ -68,7 +68,9 @@ src/router.ts:18:1: [complexity/max-cyclomatic] Cyclomatic complexity is 11 (max
 src/router.ts:24:3: [hygiene/no-narration-comment] Comment narrates process steps or diff history (error)
 ```
 
-Exit codes: `0` clean or warnings only, `1` errors found, `2` invalid arguments or config.
+Exit codes: `0` clean, `warn`, or `review` only; `1` errors found; `2` invalid arguments or config.
+
+Severities in `alterlife-lint.toml`: `error` (fails CI), `warn` (likely issue, exits `0`), `review` (surfaces context-dependent sites for human or LLM review, exits `0`), and `off` (disabled).
 
 ### `index`
 
