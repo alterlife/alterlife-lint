@@ -6,6 +6,7 @@
 - **`index`**: parses supported source files with Tree-sitter and prints top-level symbols and imports as JSON.
 - **`find-importers`**: resolves imports across a workspace and prints files that import one or more target files as JSON.
 - **`find-symbols`**: looks up exact symbol definitions across a workspace and prints matching locations as JSON.
+- **`check-citations`**: extracts Markdown `path:line[-end]` and `#L` line references and reports existence and line-bounds status as JSON.
 
 See [docs/rules.md](docs/rules.md) for the rule list and defaults.
 
@@ -134,6 +135,28 @@ alterlife-lint find-symbols --root . --name verifyToken --name createRouter
 ```
 
 Prints `[]` with exit code `0` when no symbols match. Exits `2` for a missing or non-directory `--root`, or an empty/whitespace `--name`. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), and reuses the same Tree-sitter symbol extractors as `index` (top-level declarations in JS/TS/Astro/Svelte and Python; top-level, `impl`, nested items, and `#[cfg(test)]` modules in Rust).
+
+### `check-citations`
+
+```sh
+alterlife-lint check-citations --root . docs/ README.md
+```
+
+```json
+[
+  {
+    "doc": "docs/guide.md",
+    "line": 12,
+    "target": "src/main.rs",
+    "start_line": 63,
+    "end_line": 92,
+    "exists": true,
+    "in_bounds": true
+  }
+]
+```
+
+Always exits `0` after printing JSON (including `[]` or when citations have `exists: false` or `in_bounds: false`; use `lint` with `markdown/valid-line-refs = "error"` as a blocking gate). Exits `2` for a missing or non-directory `--root`, or a missing input path. Relative input paths resolve under `--root` first and fall back to the current working directory, allowing external Markdown documents to be checked against `--root`. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), omits default non-text extensions (`.png`, `.jpg`, `.jpeg`, `.svg`, `.gif`, `.lock`), and deduplicates Markdown inputs by canonical path.
 
 ## CI (GitHub Actions)
 

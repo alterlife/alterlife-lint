@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tree_sitter::Node;
 
-use crate::parsers::markdown::MarkdownDocument;
+use crate::parsers::markdown::{MarkdownDocument, DEFAULT_LINE_REFS_SKIP_EXTENSIONS};
 use crate::parsers::ParserKind;
 use crate::reference_graph::ReferenceGraph;
 
@@ -146,14 +146,10 @@ impl Default for MarkdownOptions {
         Self {
             frontmatter_keys: Vec::new(),
             line_refs_message: None,
-            line_refs_skip_extensions: vec![
-                ".png".to_string(),
-                ".jpg".to_string(),
-                ".jpeg".to_string(),
-                ".svg".to_string(),
-                ".gif".to_string(),
-                ".lock".to_string(),
-            ],
+            line_refs_skip_extensions: DEFAULT_LINE_REFS_SKIP_EXTENSIONS
+                .iter()
+                .map(|extension| (*extension).to_string())
+                .collect(),
             line_refs_skip_names: Vec::new(),
         }
     }

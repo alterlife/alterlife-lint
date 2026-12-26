@@ -79,6 +79,12 @@ enum Commands {
         #[arg(long = "name", required = true)]
         names: Vec<String>,
     },
+    CheckCitations {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     Lint {
         #[arg(long, value_enum, default_value_t = LintFormat::Text)]
         format: LintFormat,
@@ -100,6 +106,7 @@ fn main() -> ExitCode {
         } => run_index_command(&paths),
         Commands::FindImporters { root, targets } => run_find_importers_command(&root, &targets),
         Commands::FindSymbols { root, names } => run_find_symbols_command(&root, &names),
+        Commands::CheckCitations { root, paths } => run_check_citations_command(&root, &paths),
         Commands::Lint {
             format,
             config: config_path,
@@ -148,6 +155,19 @@ fn run_find_symbols_command(root: &Path, names: &[String]) -> ExitCode {
         }
         Err(error) => {
             eprintln!("Error finding symbols: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_check_citations_command(root: &Path, paths: &[PathBuf]) -> ExitCode {
+    match discover::doc_citations::run_check_citations(root, paths) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Error checking citations: {error}");
             ExitCode::from(2)
         }
     }
