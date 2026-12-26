@@ -190,10 +190,10 @@ fn strip_line_suffix(token: &str) -> &str {
     let Some((prefix, suffix)) = token.rsplit_once(':') else {
         return token;
     };
-    let is_line_range = !suffix.is_empty()
-        && suffix
-            .split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+    let is_line_range = match suffix.split_once('-') {
+        Some((start, end)) => is_ascii_digits(start) && is_ascii_digits(end),
+        None => is_ascii_digits(suffix),
+    };
     if is_line_range {
         prefix
     } else {
@@ -274,7 +274,7 @@ mod tests {
         let source = "\
 See `src/target.py:1`, `src/target.py#L1-L2`, and `src/cited.py:1`.
 Known `known_fn` and missing `missing_symbol` and `mod::MissingType`.
-Missing path `src/nope.py:3`, `src/nope.py#L1`, flag `--verbose`, url `https://example.com`, word `json`.
+Missing path `src/nope.py:3`, `src/nope.py#L1`, `src/target.py:1-2-3`, flag `--verbose`, url `https://example.com`, word `json`.
 Allowed `allowed_sym` and glossary `GlossaryTerm`.
 ";
         fs::write(&doc_path, source).unwrap();
@@ -323,7 +323,7 @@ Allowed `allowed_sym` and glossary `GlossaryTerm`.
             .filter(|diagnostic| diagnostic.rule == "graph/unresolved-refs")
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
-        assert_eq!(unresolved.len(), 4, "{unresolved:?}");
+        assert_eq!(unresolved.len(), 5, "{unresolved:?}");
         assert!(unresolved
             .iter()
             .any(|message| message.contains("missing_symbol")));
@@ -336,6 +336,9 @@ Allowed `allowed_sym` and glossary `GlossaryTerm`.
         assert!(unresolved
             .iter()
             .any(|message| message.contains("src/nope.py#L1")));
+        assert!(unresolved
+            .iter()
+            .any(|message| message.contains("src/target.py:1-2-3")));
 
         let _ = fs::remove_dir_all(&base);
     }

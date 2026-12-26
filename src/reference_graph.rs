@@ -91,7 +91,7 @@ where
     if stripped.is_empty() {
         return WorkspacePathResolution::Missing;
     }
-    let anchored_doc = if doc_path.is_absolute() {
+    let anchored_doc = if doc_path.is_absolute() || doc_path.exists() {
         doc_path.to_path_buf()
     } else {
         canonical_root.join(doc_path)

@@ -307,3 +307,58 @@ fn validates_line_refs_with_file_index_only_when_graph_rules_are_off() {
     let _ = fs::remove_dir_all(&work_dir);
     let _ = fs::remove_dir_all(&outside_dir);
 }
+
+#[test]
+fn resolves_doc_relative_line_refs_when_cwd_differs_from_workspace_root() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-md-relative-cwd");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(work_dir.join("docs/sub")).unwrap();
+    fs::write(work_dir.join("docs/sub/sibling.rs"), "pub fn ok() {}\n").unwrap();
+    fs::write(work_dir.join("docs/sub/spec.md"), "See sibling.rs:1\n").unwrap();
+    let config_body =
+        "[rules]\n\"markdown/valid-line-refs\" = \"error\"\n\"graph/unresolved-refs\" = \"error\"\n";
+    fs::write(work_dir.join("lint.toml"), config_body).unwrap();
+    fs::write(work_dir.join("docs/lint.toml"), config_body).unwrap();
+
+    let from_root = Command::new(bin_path())
+        .current_dir(&work_dir)
+        .args([
+            "lint",
+            "--format",
+            "json",
+            "--config",
+            "docs/lint.toml",
+            "docs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        from_root.status.code(),
+        Some(0),
+        "from_root stdout={} stderr={}",
+        String::from_utf8_lossy(&from_root.stdout),
+        String::from_utf8_lossy(&from_root.stderr)
+    );
+
+    let from_subdir = Command::new(bin_path())
+        .current_dir(work_dir.join("docs/sub"))
+        .args([
+            "lint",
+            "--format",
+            "json",
+            "--config",
+            "../../lint.toml",
+            "spec.md",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        from_subdir.status.code(),
+        Some(0),
+        "from_subdir stdout={} stderr={}",
+        String::from_utf8_lossy(&from_subdir.stdout),
+        String::from_utf8_lossy(&from_subdir.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&work_dir);
+}

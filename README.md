@@ -54,7 +54,7 @@ cargo install --git https://github.com/alterlife/alterlife-lint
 
 ### `lint`
 
-`--profile strict` is the default (`error` on all rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/allowed-chars`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`.
+`--profile strict` is the default (`error` on all 22 code/text/hygiene/naming rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/allowed-chars`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`. The 4 `markdown/*` and `graph/*` rules default to `off` in both profiles until explicitly enabled.
 
 ```sh
 alterlife-lint lint .

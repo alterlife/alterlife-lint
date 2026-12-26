@@ -49,6 +49,14 @@ src/fenced.rs:1
     assert!(parse_markdown("# Title\n\nPlain body.\n")
         .frontmatter
         .is_none());
+    for non_frontmatter in [
+        "---\nhttps://example.com\n",
+        "---\nfoo:bar\n",
+        "---\n  indented: value\n",
+    ] {
+        let parsed = parse_markdown(non_frontmatter);
+        assert!(parsed.frontmatter.is_none(), "input={non_frontmatter:?}");
+    }
 }
 
 #[test]
@@ -98,7 +106,7 @@ See [guide](https://example.com/doc) and [local](./other.md).
 }
 
 #[test]
-fn extracts_citations_handles_unicode_whitespace_and_skips_blockquote_fences() {
+fn extracts_line_refs_handles_unicode_whitespace_and_skips_blockquote_fences() {
     let doc = "\
 Check src/lib.rs:10 and `src/mod.rs:4-9`.
 Skip https://example.com/src/web.rs:12 and http://host.test:8080.

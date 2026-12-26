@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use crate::engine::{
     Diagnostic, FileTarget, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions,
@@ -14,6 +16,24 @@ const LINE_REFS_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
     Severity::Off,
     TestScope::Enforced,
 )];
+
+enum TargetReadError {
+    BinaryOrNonUtf8,
+    Unreadable,
+}
+
+impl TargetReadError {
+    fn message(&self, target: &str) -> String {
+        match self {
+            TargetReadError::BinaryOrNonUtf8 => {
+                format!("Line reference target '{target}' is a binary or non-UTF-8 file")
+            }
+            TargetReadError::Unreadable => {
+                format!("Line reference target '{target}' is unreadable")
+            }
+        }
+    }
+}
 
 pub struct ValidLineRefsRule;
 
@@ -42,6 +62,11 @@ impl Rule for ValidLineRefsRule {
             return;
         };
         let markdown_options = &context.options.markdown;
+        let canonical_root = context
+            .workspace_root()
+            .or_else(|| context.path.parent())
+            .and_then(|root| fs::canonicalize(root).ok());
+        let mut line_count_cache: HashMap<PathBuf, Result<usize, TargetReadError>> = HashMap::new();
         for line_ref in &document_event.document.line_refs {
             if should_skip_target(
                 &line_ref.target,
@@ -50,7 +75,12 @@ impl Rule for ValidLineRefsRule {
             ) {
                 continue;
             }
-            if let Some(reason) = validate_line_ref(line_ref, context) {
+            if let Some(reason) = validate_line_ref(
+                line_ref,
+                canonical_root.as_deref(),
+                context,
+                &mut line_count_cache,
+            ) {
                 let message = match &markdown_options.line_refs_message {
                     Some(prefix) => format!("{prefix}: {reason}"),
                     None => reason,
@@ -88,23 +118,21 @@ fn should_skip_target(target: &str, skip_extensions: &[String], skip_names: &[St
         .any(|needle| !needle.is_empty() && target.contains(needle.as_str()))
 }
 
-fn validate_line_ref(line_ref: &LineRefSpan, context: &RuleContext<'_>) -> Option<String> {
-    let workspace_root = context.workspace_root();
-    let Some(canonical_root) = workspace_root
-        .or_else(|| context.path.parent())
-        .and_then(|root| fs::canonicalize(root).ok())
-    else {
+fn validate_line_ref(
+    line_ref: &LineRefSpan,
+    canonical_root: Option<&Path>,
+    context: &RuleContext<'_>,
+    line_count_cache: &mut HashMap<PathBuf, Result<usize, TargetReadError>>,
+) -> Option<String> {
+    let Some(root) = canonical_root else {
         return Some(format!(
             "Line reference target '{}' does not exist",
             line_ref.target
         ));
     };
-    let resolved = resolve_workspace_path(
-        &canonical_root,
-        context.path,
-        &line_ref.target,
-        |relative| context.is_tracked_file(relative) != Some(false),
-    );
+    let resolved = resolve_workspace_path(root, context.path, &line_ref.target, |relative| {
+        context.is_tracked_file(relative) != Some(false)
+    });
     let canonical = match resolved {
         WorkspacePathResolution::TrackedFile { canonical, .. } => canonical,
         WorkspacePathResolution::UntrackedFile => {
@@ -132,22 +160,17 @@ fn validate_line_ref(line_ref: &LineRefSpan, context: &RuleContext<'_>) -> Optio
             ));
         }
     };
-    let content = match read_utf8_if_text(&canonical) {
-        Ok(Some(text)) => text,
-        Ok(None) => {
-            return Some(format!(
-                "Line reference target '{}' is a binary or non-UTF-8 file",
-                line_ref.target
-            ));
-        }
-        Err(_) => {
-            return Some(format!(
-                "Line reference target '{}' is unreadable",
-                line_ref.target
-            ));
-        }
+    let cached_count = line_count_cache
+        .entry(canonical.clone())
+        .or_insert_with(|| match read_utf8_if_text(&canonical) {
+            Ok(Some(text)) => Ok(text.lines().count()),
+            Ok(None) => Err(TargetReadError::BinaryOrNonUtf8),
+            Err(_) => Err(TargetReadError::Unreadable),
+        });
+    let line_count = match cached_count {
+        Ok(count) => *count,
+        Err(error) => return Some(error.message(&line_ref.target)),
     };
-    let line_count = content.lines().count();
     check_line_bounds(
         &line_ref.target,
         line_ref.start_line,

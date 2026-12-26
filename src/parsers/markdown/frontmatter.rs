@@ -63,22 +63,11 @@ fn detect_fallback_frontmatter(
 }
 
 fn is_yaml_frontmatter_line(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    if trimmed.is_empty()
-        || trimmed.starts_with('#')
-        || trimmed.starts_with('>')
-        || trimmed.starts_with("```")
-        || trimmed.starts_with("~~~")
-        || trimmed.starts_with("---")
-        || trimmed.starts_with("...")
-    {
-        return false;
-    }
-    let Some((raw_key, _)) = trimmed.split_once(':') else {
+    let Some((raw_key, rest)) = line.split_once(':') else {
         return false;
     };
-    let key = raw_key.trim_end();
-    is_valid_yaml_key(key)
+    let rest_is_yaml_separator = rest.is_empty() || rest.starts_with([' ', '\t']);
+    rest_is_yaml_separator && is_valid_yaml_key(raw_key.trim_end())
 }
 
 fn is_valid_yaml_key(key: &str) -> bool {
