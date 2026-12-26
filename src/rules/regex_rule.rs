@@ -1,22 +1,32 @@
-use std::io;
-
 use globset::GlobSet;
 use regex::Regex;
 
 use crate::engine::{
-    Diagnostic, FileTarget, FixedDiagnostic, LintEvent, Rule, RuleContext, RuleDescriptor,
-    Severity, Subscriptions,
+    Diagnostic, FileTarget, FixedDiagnostic, LintEvent, NodeSelector, Rule, RuleContext,
+    RuleDescriptor, Severity, Subscriptions,
 };
-use crate::file_discovery::compile_glob_set;
+use crate::parsers::markdown::TextSpan;
 
-#[derive(Debug, Clone)]
-pub struct RegexRuleSpec {
-    pub id: String,
-    pub match_kind: String,
-    pub severity: Severity,
-    pub message: String,
-    pub files: Vec<String>,
-    pub pattern: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeTextSelector {
+    Prose,
+    Heading,
+    InlineCode,
+    Link,
+    Comment,
+}
+
+impl NodeTextSelector {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "prose" => Some(Self::Prose),
+            "heading" => Some(Self::Heading),
+            "inline_code" => Some(Self::InlineCode),
+            "link" => Some(Self::Link),
+            "comment" => Some(Self::Comment),
+            _ => None,
+        }
+    }
 }
 
 pub struct RegexFileRule {
@@ -28,11 +38,24 @@ pub struct RegexFileRule {
 }
 
 impl RegexFileRule {
-    fn matches_key(&self, normalized_key: &str) -> bool {
-        match &self.files {
-            Some(glob_set) => glob_set.is_match(normalized_key),
-            None => true,
+    pub fn new(
+        id: String,
+        severity: Severity,
+        message: String,
+        files: Option<GlobSet>,
+        pattern: Regex,
+    ) -> Self {
+        Self {
+            id,
+            severity,
+            message,
+            files,
+            pattern,
         }
+    }
+
+    fn matches_key(&self, normalized_key: &str) -> bool {
+        matches_optional_glob(&self.files, normalized_key)
     }
 
     fn find_matches(&self, content: &str) -> Vec<(usize, usize)> {
@@ -93,47 +116,153 @@ impl Rule for RegexFileRule {
     }
 }
 
-pub fn compile_custom_rules(specs: Vec<RegexRuleSpec>) -> io::Result<Vec<Box<dyn Rule>>> {
-    let mut compiled: Vec<Box<dyn Rule>> = Vec::with_capacity(specs.len());
-    for spec in specs {
-        if spec.match_kind != "file" {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Unsupported custom rule match '{}' for '{}'; expected 'file'",
-                    spec.match_kind, spec.id
-                ),
-            ));
-        }
-        if spec.id.trim().is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Custom rule id must not be empty",
-            ));
-        }
-        let files = if spec.files.is_empty() {
-            None
-        } else {
-            Some(compile_glob_set(&spec.files)?)
-        };
-        let pattern = Regex::new(&spec.pattern).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "Invalid regex pattern in custom rule '{}': {error}",
-                    spec.id
-                ),
-            )
-        })?;
-        compiled.push(Box::new(RegexFileRule {
+const COMMENT_SELECTORS: &[NodeSelector] = &[NodeSelector::Comment];
+
+pub struct NodeTextRuleSpec {
+    pub id: String,
+    pub severity: Severity,
+    pub message: String,
+    pub files: Option<GlobSet>,
+    pub selector: NodeTextSelector,
+    pub pattern: Regex,
+}
+
+pub struct NodeTextRule {
+    id: String,
+    severity: Severity,
+    message: String,
+    files: Option<GlobSet>,
+    selector: NodeTextSelector,
+    pattern: Regex,
+}
+
+impl NodeTextRule {
+    pub fn new(spec: NodeTextRuleSpec) -> Self {
+        Self {
             id: spec.id,
             severity: spec.severity,
             message: spec.message,
-            files,
-            pattern,
-        }));
+            files: spec.files,
+            selector: spec.selector,
+            pattern: spec.pattern,
+        }
     }
-    Ok(compiled)
+
+    fn emit_comment_matches(
+        &self,
+        node_event: crate::engine::NodeEvent<'_>,
+        context: &RuleContext<'_>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let Ok(text) = node_event.node.utf8_text(node_event.bytes) else {
+            return;
+        };
+        let start = node_event.node.start_position();
+        for found in self.pattern.find_iter(text) {
+            let prefix = &text[..found.start()];
+            let newline_count = prefix.bytes().filter(|&byte| byte == b'\n').count();
+            let column = match prefix.rfind('\n') {
+                Some(offset) => found.start() - offset,
+                None => start.column + 1 + found.start(),
+            };
+            context.emit_fixed(
+                FixedDiagnostic {
+                    line: start.row + 1 + node_event.line_offset + newline_count,
+                    column,
+                    rule_id: &self.id,
+                    severity: self.severity,
+                    message: &self.message,
+                },
+                out,
+            );
+        }
+    }
+
+    fn emit_span_matches(
+        &self,
+        spans: &[TextSpan],
+        context: &RuleContext<'_>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for span in spans {
+            for found in self.pattern.find_iter(&span.text) {
+                context.emit_fixed(
+                    FixedDiagnostic {
+                        line: span.line,
+                        column: span.column + found.start(),
+                        rule_id: &self.id,
+                        severity: self.severity,
+                        message: &self.message,
+                    },
+                    out,
+                );
+            }
+        }
+    }
+}
+
+impl Rule for NodeTextRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        &[]
+    }
+
+    fn subscriptions(&self) -> Subscriptions {
+        if self.selector == NodeTextSelector::Comment {
+            Subscriptions {
+                node_enter: COMMENT_SELECTORS,
+                ..Subscriptions::none()
+            }
+        } else {
+            Subscriptions {
+                document: true,
+                ..Subscriptions::none()
+            }
+        }
+    }
+
+    fn matches_target(&self, target: &FileTarget<'_>) -> bool {
+        if self.severity == Severity::Off || !matches_optional_glob(&self.files, target.match_key) {
+            return false;
+        }
+        if self.selector == NodeTextSelector::Comment {
+            target.builtin_enabled
+        } else {
+            target.is_markdown
+        }
+    }
+
+    fn is_enabled(&self, _context: &RuleContext<'_>) -> bool {
+        self.severity != Severity::Off
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        match event {
+            LintEvent::Document(doc_event) => {
+                let spans = match self.selector {
+                    NodeTextSelector::Prose => &doc_event.document.prose_lines,
+                    NodeTextSelector::Heading => &doc_event.document.headings,
+                    NodeTextSelector::InlineCode => &doc_event.document.inline_code,
+                    NodeTextSelector::Link => &doc_event.document.links,
+                    NodeTextSelector::Comment => return,
+                };
+                self.emit_span_matches(spans, context, out);
+            }
+            LintEvent::NodeEnter(node_event)
+                if self.selector == NodeTextSelector::Comment
+                    && node_event.selector == NodeSelector::Comment =>
+            {
+                self.emit_comment_matches(node_event, context, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn matches_optional_glob(files: &Option<GlobSet>, normalized_key: &str) -> bool {
+    match files {
+        Some(glob_set) => glob_set.is_match(normalized_key),
+        None => true,
+    }
 }
 
 #[cfg(test)]
@@ -141,59 +270,39 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use crate::engine::{FileEvent, RuleCatalog, RuleOptions};
+    use crate::engine::{DocumentEvent, FileEvent, RuleCatalog, RuleOptions};
+    use crate::parsers::markdown::parse_markdown;
+    use crate::rules::custom_rule::{compile_custom_rules, CustomRuleSpec};
 
     use super::*;
 
-    fn base_spec() -> RegexRuleSpec {
-        RegexRuleSpec {
+    fn file_spec() -> CustomRuleSpec {
+        CustomRuleSpec {
             id: "custom/tag".to_string(),
             match_kind: "file".to_string(),
             severity: Severity::Warn,
             message: "remove marker".to_string(),
             files: vec!["**/*.md".to_string()],
-            pattern: r"START[\s\S]*?END".to_string(),
+            pattern: Some(r"START[\s\S]*?END".to_string()),
+            selector: None,
+            languages: Vec::new(),
+            query: None,
         }
     }
 
     #[test]
-    fn rejects_invalid_match_kind_empty_id_glob_and_regex() {
-        let bad_match = RegexRuleSpec {
-            match_kind: "ast_query".to_string(),
-            ..base_spec()
-        };
-        assert!(compile_custom_rules(vec![bad_match]).is_err());
-
-        let empty_id = RegexRuleSpec {
-            id: "   ".to_string(),
-            ..base_spec()
-        };
-        assert!(compile_custom_rules(vec![empty_id]).is_err());
-
-        let bad_glob = RegexRuleSpec {
-            files: vec!["[unclosed".to_string()],
-            ..base_spec()
-        };
-        assert!(compile_custom_rules(vec![bad_glob]).is_err());
-
-        let bad_regex = RegexRuleSpec {
-            pattern: "(".to_string(),
-            ..base_spec()
-        };
-        assert!(compile_custom_rules(vec![bad_regex]).is_err());
-    }
-
-    #[test]
-    fn filters_by_glob_and_off_and_reports_multiline_positions() {
-        let rules = compile_custom_rules(vec![base_spec()]).unwrap();
+    fn filters_file_rule_and_reports_multiline_positions() {
+        let rules = compile_custom_rules(vec![file_spec()]).unwrap();
         let rule = &rules[0];
         assert!(rule.matches_target(&FileTarget {
             match_key: "docs/note.md",
             builtin_enabled: false,
+            is_markdown: true,
         }));
         assert!(!rule.matches_target(&FileTarget {
             match_key: "src/main.rs",
             builtin_enabled: true,
+            is_markdown: false,
         }));
 
         let catalog = RuleCatalog::default();
@@ -219,16 +328,53 @@ mod tests {
         assert_eq!(out[0].column, 3);
         assert_eq!(out[0].rule, "custom/tag");
         assert_eq!(out[0].severity, Severity::Warn);
+    }
 
-        let off_rules = compile_custom_rules(vec![RegexRuleSpec {
-            severity: Severity::Off,
-            ..base_spec()
-        }])
-        .unwrap();
-        assert!(!off_rules[0].matches_target(&FileTarget {
-            match_key: "docs/note.md",
-            builtin_enabled: false,
-        }));
-        assert!(!off_rules[0].is_enabled(&context));
+    #[test]
+    fn matches_node_text_selectors_across_markdown_spans() {
+        let source = "\
+# Avoid magic heading
+
+> **Why it matters:** check `foo_bar` [doc](http://insecure.test).
+
+```text
+Why it matters inside fence
+```
+";
+        let doc = parse_markdown(source);
+        let catalog = RuleCatalog::default();
+        let options = RuleOptions::default();
+        let rule_map = HashMap::new();
+        let context =
+            RuleContext::for_test(Path::new("note.md"), None, &options, &rule_map, &catalog);
+        let event = LintEvent::Document(DocumentEvent { document: &doc });
+        let cases = [
+            (
+                "prose",
+                r"(?i)^\s*(?:>\s*)?(?:#+|\*\*|[-*]\s+\*\*)?\s*why\s+it\s+matters\b",
+                3,
+            ),
+            ("heading", "magic", 1),
+            ("inline_code", "foo_bar", 3),
+            ("link", "http://", 3),
+        ];
+        for (selector, pattern, expected_line) in cases {
+            let compiled = compile_custom_rules(vec![CustomRuleSpec {
+                id: format!("custom/{selector}"),
+                match_kind: "node_text".to_string(),
+                severity: Severity::Warn,
+                message: "hit".to_string(),
+                files: Vec::new(),
+                pattern: Some(pattern.to_string()),
+                selector: Some(selector.to_string()),
+                languages: Vec::new(),
+                query: None,
+            }])
+            .unwrap();
+            let mut out = Vec::new();
+            compiled[0].on_event(event, &context, &mut out);
+            assert_eq!(out.len(), 1, "selector={selector} out={out:?}");
+            assert_eq!(out[0].line, expected_line, "selector={selector}");
+        }
     }
 }

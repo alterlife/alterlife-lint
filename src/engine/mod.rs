@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::file_discovery::read_utf8_if_text;
+use crate::parsers::markdown::{is_markdown_extension, parse_markdown};
 use crate::parsers::{
     is_comment_kind, lint_language_for, parse_source, path_extension,
     resolve_source_units_with_parser, LintLanguage, SourceUnit,
@@ -18,9 +19,10 @@ pub use catalog::RuleCatalog;
 pub use registry::{RuleFrame, RuleRegistry};
 pub use rule::{FixedDiagnostic, Rule, RuleContext};
 pub use types::{
-    Diagnostic, FileEvent, FilePlan, FilePolicy, FileTarget, LimitsConfig, LintEvent, NamingConfig,
-    NodeEvent, NodeSelector, Profile, RuleDescriptor, RuleOptions, Severity, Subscriptions,
-    TestScope, UnitEvent,
+    AsciiOptions, Diagnostic, DocumentEvent, FileEvent, FilePlan, FilePolicy, FileTarget,
+    GraphOptions, LimitsConfig, LintEvent, MarkdownOptions, NamingConfig, NodeEvent, NodeSelector,
+    Profile, RuleDescriptor, RuleOptions, Severity, Subscriptions, TestScope, UnitEvent,
+    WorkspaceIndex,
 };
 
 pub struct LintReport {
@@ -39,10 +41,11 @@ pub fn run_lint(
     files: &[PathBuf],
     registry: &RuleRegistry,
     policy: &dyn FilePolicy,
+    workspace: Option<&dyn WorkspaceIndex>,
 ) -> io::Result<LintReport> {
     let mut diagnostics = Vec::new();
     for file in files {
-        lint_file(file, registry, policy, &mut diagnostics)?;
+        lint_file(file, registry, policy, workspace, &mut diagnostics)?;
     }
     Ok(LintReport { diagnostics })
 }
@@ -51,11 +54,14 @@ fn lint_file(
     path: &Path,
     registry: &RuleRegistry,
     policy: &dyn FilePolicy,
+    workspace: Option<&dyn WorkspaceIndex>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> io::Result<()> {
     let extension = path_extension(path);
+    let is_markdown = is_markdown_extension(&extension);
     let plan = policy.resolve_file(path, &extension);
-    if !registry.matches_file(&plan.target()) {
+    let target = plan.target_for(is_markdown);
+    if !registry.matches_file(&target) {
         return Ok(());
     }
     let Some(content) = read_utf8_if_text(path)? else {
@@ -66,17 +72,34 @@ fn lint_file(
         plan: &plan,
         language: None,
         in_tests: plan.in_tests,
+        is_markdown,
+        workspace,
     };
     registry.dispatch(
         LintEvent::File(FileEvent { content: &content }),
         &file_frame,
         diagnostics,
     );
+    if is_markdown && registry.has_document_rules(&target) {
+        if registry.has_active_graph_rule(&file_frame) {
+            if let Some(index) = workspace {
+                index.warm()?;
+            }
+        }
+        let document = parse_markdown(&content);
+        registry.dispatch(
+            LintEvent::Document(DocumentEvent {
+                document: &document,
+            }),
+            &file_frame,
+            diagnostics,
+        );
+    }
     if !plan.builtin_enabled {
         return Ok(());
     }
     for unit in resolve_source_units_with_parser(path, &content, plan.parser_override) {
-        lint_source_unit(&unit, path, &plan, registry, diagnostics);
+        lint_source_unit(&unit, &file_frame, registry, diagnostics);
     }
     Ok(())
 }
@@ -87,12 +110,12 @@ struct WalkEnv<'a> {
     registry: &'a RuleRegistry,
     path: &'a Path,
     plan: &'a FilePlan,
+    workspace: Option<&'a dyn WorkspaceIndex>,
 }
 
 fn lint_source_unit(
     unit: &SourceUnit,
-    path: &Path,
-    plan: &FilePlan,
+    file_frame: &RuleFrame<'_>,
     registry: &RuleRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -103,25 +126,29 @@ fn lint_source_unit(
     let root = tree.root_node();
     let bytes = unit.code.as_bytes();
     let unit_event = UnitEvent {
+        kind: unit.kind,
         root,
         bytes,
         line_offset: unit.line_offset,
     };
     let unit_frame = RuleFrame {
-        path,
-        plan,
+        path: file_frame.path,
+        plan: file_frame.plan,
         language: Some(language),
-        in_tests: plan.in_tests,
+        in_tests: file_frame.in_tests,
+        is_markdown: file_frame.is_markdown,
+        workspace: file_frame.workspace,
     };
     registry.dispatch(LintEvent::UnitEnter(unit_event), &unit_frame, diagnostics);
     let walk_env = WalkEnv {
         bytes,
         line_offset: unit.line_offset,
         registry,
-        path,
-        plan,
+        path: file_frame.path,
+        plan: file_frame.plan,
+        workspace: file_frame.workspace,
     };
-    walk_ast(root, language, plan.in_tests, &walk_env, diagnostics);
+    walk_ast(root, language, file_frame.in_tests, &walk_env, diagnostics);
     registry.dispatch(LintEvent::UnitExit(unit_event), &unit_frame, diagnostics);
 }
 
@@ -138,6 +165,8 @@ fn walk_ast(
         plan: walk_env.plan,
         language: Some(language),
         in_tests,
+        is_markdown: false,
+        workspace: walk_env.workspace,
     };
     if is_comment_kind(node.kind()) {
         walk_env.registry.dispatch(
@@ -238,6 +267,7 @@ mod tests {
         ) {
             let label = match event {
                 LintEvent::File(_) => "file",
+                LintEvent::Document(_) => "document",
                 LintEvent::UnitEnter(_) => "unit_enter",
                 LintEvent::UnitExit(_) => "unit_exit",
                 LintEvent::NodeEnter(_) => return,
@@ -268,7 +298,7 @@ mod tests {
             Some(&Severity::Warn)
         );
         let registry = RuleRegistry::new(catalog, rules, Vec::new());
-        let report = run_lint(&[file_path], &registry, &FakePolicy).unwrap();
+        let report = run_lint(&[file_path], &registry, &FakePolicy, None).unwrap();
         assert!(!report.has_errors());
         let labels: Vec<&str> = report
             .diagnostics

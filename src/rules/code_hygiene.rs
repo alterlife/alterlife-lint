@@ -414,6 +414,7 @@ mod tests {
         let mut out = Vec::new();
         SyntaxRule.on_event(
             LintEvent::UnitEnter(UnitEvent {
+                kind: crate::parsers::ParserKind::Rust,
                 root: tree.root_node(),
                 bytes: source.as_bytes(),
                 line_offset: 0,

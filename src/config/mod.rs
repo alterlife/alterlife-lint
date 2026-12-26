@@ -1,3 +1,4 @@
+mod block_options;
 pub mod code_presets;
 pub mod settings;
 
@@ -10,11 +11,15 @@ use globset::GlobSet;
 use serde::Deserialize;
 
 use crate::engine::{
-    FilePlan, FilePolicy, LimitsConfig, NamingConfig, Profile, RuleCatalog, RuleOptions, Severity,
+    AsciiOptions, FilePlan, FilePolicy, GraphOptions, LimitsConfig, MarkdownOptions, NamingConfig,
+    Profile, RuleCatalog, RuleOptions, Severity,
 };
 use crate::file_discovery::{compile_glob_set, normalize_match_key};
 use crate::parsers::{parser_kind_from_name, ParserKind};
 
+use block_options::{
+    compile_block_options, merge_block_options, CompiledBlockOptions, RawBlockOptions,
+};
 use code_presets::{default_preset_blocks, is_default_text_extension};
 use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig, RawNamingConfig};
 
@@ -28,7 +33,11 @@ pub struct CustomRuleConfig {
     pub message: String,
     #[serde(default)]
     pub files: Vec<String>,
-    pub pattern: String,
+    pub pattern: Option<String>,
+    pub selector: Option<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,6 +50,16 @@ struct ConfigBlockSpec {
     rules: HashMap<String, Severity>,
     allow_doc_unicode: Option<bool>,
     test_scope: Option<bool>,
+    ascii_allow_ranges: Option<Vec<[u32; 2]>>,
+    ascii_allow_categories: Option<Vec<String>>,
+    frontmatter_keys: Option<Vec<String>>,
+    citations_message: Option<String>,
+    citation_skip_extensions: Option<Vec<String>>,
+    citation_skip_names: Option<Vec<String>>,
+    uncited_importers_message: Option<String>,
+    unresolved_refs_message: Option<String>,
+    glossary: Option<Vec<String>>,
+    allow_refs: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +70,7 @@ struct CompiledConfigBlock {
     allow_doc_unicode: Option<bool>,
     test_scope: Option<bool>,
     check_max_file_lines: Option<bool>,
+    options: CompiledBlockOptions,
 }
 
 #[derive(Debug, Clone)]
@@ -136,7 +156,9 @@ impl FilePolicy for LintConfig {
         let match_key = normalize_match_key(path, self.base_dir.as_deref());
         let mut state = BlockEvalState {
             rules: self.rules.clone(),
-            allow_doc_unicode: false,
+            ascii: AsciiOptions::default(),
+            markdown: MarkdownOptions::default(),
+            graph: GraphOptions::default(),
             in_tests: false,
             code_file_lines: false,
             parser_override: None,
@@ -164,7 +186,9 @@ impl FilePolicy for LintConfig {
             options: RuleOptions {
                 limits: self.limits.clone(),
                 naming: self.naming.clone(),
-                allow_doc_unicode: state.allow_doc_unicode,
+                ascii: state.ascii,
+                markdown: state.markdown,
+                graph: state.graph,
                 check_max_file_lines,
             },
         }
@@ -173,7 +197,9 @@ impl FilePolicy for LintConfig {
 
 struct BlockEvalState {
     rules: HashMap<String, Severity>,
-    allow_doc_unicode: bool,
+    ascii: AsciiOptions,
+    markdown: MarkdownOptions,
+    graph: GraphOptions,
     in_tests: bool,
     code_file_lines: bool,
     parser_override: Option<ParserKind>,
@@ -199,7 +225,7 @@ fn apply_matching_blocks(
                 .map(|(rule_id, severity)| (rule_id.clone(), *severity)),
         );
         if let Some(flag) = block.allow_doc_unicode {
-            state.allow_doc_unicode = flag;
+            state.ascii.allow_doc_unicode = flag;
         }
         if let Some(flag) = block.test_scope {
             state.in_tests = flag;
@@ -210,6 +236,12 @@ fn apply_matching_blocks(
         if block.parser.is_some() {
             state.parser_override = block.parser;
         }
+        merge_block_options(
+            &block.options,
+            &mut state.ascii,
+            &mut state.markdown,
+            &mut state.graph,
+        );
     }
 }
 
@@ -237,6 +269,7 @@ fn compile_default_blocks(catalog: &RuleCatalog) -> io::Result<Vec<CompiledConfi
             allow_doc_unicode: preset_block.allow_doc_unicode,
             test_scope: preset_block.test_scope,
             check_max_file_lines: preset_block.check_max_file_lines,
+            options: CompiledBlockOptions::default(),
         });
     }
     Ok(blocks)
@@ -377,6 +410,18 @@ fn compile_config_block(
         })?),
         None => None,
     };
+    let options = compile_block_options(RawBlockOptions {
+        ascii_allow_ranges: spec.ascii_allow_ranges,
+        ascii_allow_categories: spec.ascii_allow_categories,
+        frontmatter_keys: spec.frontmatter_keys,
+        citations_message: spec.citations_message,
+        citation_skip_extensions: spec.citation_skip_extensions,
+        citation_skip_names: spec.citation_skip_names,
+        uncited_importers_message: spec.uncited_importers_message,
+        unresolved_refs_message: spec.unresolved_refs_message,
+        glossary: spec.glossary,
+        allow_refs: spec.allow_refs,
+    })?;
     Ok(CompiledConfigBlock {
         files,
         parser,
@@ -384,6 +429,7 @@ fn compile_config_block(
         allow_doc_unicode: spec.allow_doc_unicode,
         test_scope: spec.test_scope,
         check_max_file_lines: None,
+        options,
     })
 }
 
