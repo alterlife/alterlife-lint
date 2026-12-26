@@ -132,7 +132,7 @@ fn checks_markdown_unicode_allowlist_from_presets() {
     let (ok, diagnostics) = lint_json(&[], &work_dir);
     assert!(!ok);
     assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic["rule"] == "text/ascii"
+        diagnostic["rule"] == "text/allowed-chars"
             && diagnostic["path"]
                 .as_str()
                 .is_some_and(|path| path.ends_with("bad.md"))

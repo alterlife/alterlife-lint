@@ -18,7 +18,7 @@ use crate::parsers::{parser_kind_from_name, ParserKind};
 
 use code_presets::{default_preset_blocks, is_default_text_extension};
 use rule_options::{
-    AsciiRuleOverrides, GraphRuleOverrides, MarkdownRuleOverrides, RuleOptionOverrides,
+    AllowedCharsOverrides, GraphRuleOverrides, MarkdownRuleOverrides, RuleOptionOverrides,
 };
 use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig, RawNamingConfig};
 
@@ -49,8 +49,8 @@ struct ConfigBlockSpec {
     rules: HashMap<String, Severity>,
     allow_doc_unicode: Option<bool>,
     test_scope: Option<bool>,
-    ascii_allow_ranges: Option<Vec<[u32; 2]>>,
-    ascii_allow_categories: Option<Vec<String>>,
+    allow_char_ranges: Option<Vec<[u32; 2]>>,
+    allow_char_categories: Option<Vec<String>>,
     frontmatter_keys: Option<Vec<String>>,
     line_refs_message: Option<String>,
     line_ref_skip_extensions: Option<Vec<String>>,
@@ -252,9 +252,9 @@ fn compile_default_blocks(catalog: &RuleCatalog) -> io::Result<Vec<CompiledConfi
             test_scope: preset_block.test_scope,
             check_max_file_lines: preset_block.check_max_file_lines,
             rule_options: RuleOptionOverrides {
-                ascii: AsciiRuleOverrides {
+                allowed_chars: AllowedCharsOverrides {
                     allow_doc_unicode: preset_block.allow_doc_unicode,
-                    ..AsciiRuleOverrides::default()
+                    ..AllowedCharsOverrides::default()
                 },
                 ..RuleOptionOverrides::default()
             },
@@ -399,10 +399,10 @@ fn compile_config_block(
         None => None,
     };
     let rule_options = RuleOptionOverrides {
-        ascii: AsciiRuleOverrides::compile(
+        allowed_chars: AllowedCharsOverrides::compile(
             spec.allow_doc_unicode,
-            spec.ascii_allow_ranges,
-            spec.ascii_allow_categories,
+            spec.allow_char_ranges,
+            spec.allow_char_categories,
         )?,
         markdown: MarkdownRuleOverrides {
             frontmatter_keys: spec.frontmatter_keys,

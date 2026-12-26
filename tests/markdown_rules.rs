@@ -15,15 +15,15 @@ fn exits_two_for_invalid_unicode_and_custom_rule_configs() {
     let cases = [
         (
             "reversed_range.toml",
-            "[[config]]\nfiles = [\"**/*.md\"]\nascii_allow_ranges = [[8212, 8211]]\n",
+            "[[config]]\nfiles = [\"**/*.md\"]\nallow_char_ranges = [[8212, 8211]]\n",
         ),
         (
             "overflow_range.toml",
-            "[[config]]\nfiles = [\"**/*.md\"]\nascii_allow_ranges = [[0, 2000000]]\n",
+            "[[config]]\nfiles = [\"**/*.md\"]\nallow_char_ranges = [[0, 2000000]]\n",
         ),
         (
             "bad_category.toml",
-            "[[config]]\nfiles = [\"**/*.md\"]\nascii_allow_categories = [\"Xx\"]\n",
+            "[[config]]\nfiles = [\"**/*.md\"]\nallow_char_categories = [\"Xx\"]\n",
         ),
         (
             "bogus_match.toml",
@@ -74,8 +74,8 @@ const E2E_CONFIG: &str = "\
 
 [[config]]
 files = [\"**/*.md\"]
-ascii_allow_ranges = [[8211, 8211]]
-ascii_allow_categories = [\"So\"]
+allow_char_ranges = [[8211, 8211]]
+allow_char_categories = [\"So\"]
 
 [[config]]
 files = [\"**/SKILL.md\"]
@@ -179,7 +179,7 @@ fn runs_document_graph_node_text_and_ast_query_rules_end_to_end() {
         "markdown/valid-line-refs",
         "graph/uncited-importers",
         "graph/unresolved-refs",
-        "text/ascii",
+        "text/allowed-chars",
         "custom/why-anchor",
         "custom/no-unsafe-ast",
         "custom/no-debugger-astro",
@@ -192,7 +192,7 @@ fn runs_document_graph_node_text_and_ast_query_rules_end_to_end() {
 
     let ascii_hits: Vec<&serde_json::Value> = entries
         .iter()
-        .filter(|entry| entry["rule"] == "text/ascii")
+        .filter(|entry| entry["rule"] == "text/allowed-chars")
         .collect();
     assert_eq!(ascii_hits.len(), 1, "{ascii_hits:?}");
     assert!(ascii_hits[0]["message"]

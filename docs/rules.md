@@ -6,7 +6,7 @@ Back to [README](../README.md) for install, supported languages, native linter e
 
 | Rule | Strict / Standard | Default | In Tests | Summary |
 |---|---|---|---|---|
-| [`text/ascii`](rules/text.md#textascii) | `error` / `error` | -- | enforced | Rejects non-ASCII outside valid emoji sequences (or doc symbols when enabled) |
+| [`text/allowed-chars`](rules/text.md#textallowed-chars) | `error` / `error` | -- | enforced | Allows ASCII, Unicode letters/marks/digits, and valid emoji sequences (plus doc symbols or configured ranges/categories); rejects typographic punctuation, invisible controls, and stray emoji modifiers |
 | [`text/max-file-lines`](rules/text.md#textmax-file-lines) | `error` / `warn` | `500` non-blank | exempt | Caps non-blank lines per code file |
 
 ## [Complexity](rules/complexity.md)

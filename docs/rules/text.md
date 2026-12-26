@@ -2,15 +2,20 @@
 
 Back to [README](../../README.md) | [All rules](../rules.md)
 
-## `text/ascii`
+## `text/allowed-chars`
 
 `Strict: error` | `Standard: error` | `Tests: enforced`
 
 ### What it does
-Checks every UTF-8 line for non-ASCII characters. Outside Markdown, it allows ASCII plus emoji/symbol/dingbat blocks (`U+2600..=U+27BF`, `U+1F300..=U+1F3FA`, `U+1F400..=U+1F6FF`, `U+1F780..=U+1F7FF`, `U+1F900..=U+1F9FF`, `U+1FA70..=U+1FAFF`), paired flag indicators (`U+1F1E6..=U+1F1FF`), skin-tone modifiers (`U+1F3FB..=U+1F3FF`) after an emoji base, and `U+FE0F`, `U+200D`, and `U+20E3` only inside emoji sequences. Non-emoji blocks such as Alchemical (`U+1F700..=U+1F77F`), Supplemental Arrows-C (`U+1F800..=U+1F8FF`), and Chess (`U+1FA00..=U+1FA6F`) are rejected. Files with `allow_doc_unicode = true` (default for `**/*.md`) also allow arrows, box-drawing, block elements, geometric shapes, and Braille.
+Checks every UTF-8 line against the allowed character set. By default, it allows:
+- ASCII characters
+- Unicode letters, combining marks, and decimal digits (`Lu`, `Ll`, `Lt`, `Lm`, `Lo`, `Mn`, `Mc`, `Me`, `Nd`) across human languages, **excluding** emoji control/selector marks (`U+200D`, `U+20E3`, `U+FE00..=U+FE0F`, `U+E0100..=U+E01EF`) outside valid emoji sequences
+- Emoji/symbol/dingbat blocks (`U+2600..=U+27BF`, `U+1F300..=U+1F3FA`, `U+1F400..=U+1F6FF`, `U+1F780..=U+1F7FF`, `U+1F900..=U+1F9FF`, `U+1FA70..=U+1FAFF`), paired flag indicators (`U+1F1E6..=U+1F1FF`), skin-tone modifiers (`U+1F3FB..=U+1F3FF`) after an emoji base, and `U+FE0F`, `U+200D`, and `U+20E3` inside valid emoji sequences
+
+Non-emoji blocks such as Alchemical (`U+1F700..=U+1F77F`), Supplemental Arrows-C (`U+1F800..=U+1F8FF`), and Chess (`U+1FA00..=U+1FA6F`), as well as typographic punctuation (em-dashes, smart quotes, non-breaking spaces) and invisible control/format characters (such as `U+200B`), are rejected unless allowed by config. Files with `allow_doc_unicode = true` (default for `**/*.md`) also allow arrows, box-drawing, block elements, geometric shapes, and Braille.
 
 ### Why is this bad?
-Smart quotes, em-dashes, and zero-width characters enter from copy-paste or editors, break byte-index slicing in string code, and produce lookalike identifiers or hidden diff changes.
+Smart quotes, em-dashes, non-breaking spaces, and zero-width characters slip in from copy-paste or editors, break string matching and slicing assumptions, and create hidden diff noise.
 
 ### Example
 
@@ -20,11 +25,12 @@ const label = "status \u{2014} ready";
 
 // Good
 const label = "status - ready";
+const greeting = "café नमस्ते 日本語";
 const badge = "ready ✅";
 ```
 
 ### When not to use it
-Set `allow_doc_unicode = true` under `[[config]]` for documentation formats that use arrows or box-drawing glyphs, or set `"text/ascii" = "off"` for localized string catalogs.
+Use `allow_doc_unicode = true`, `allow_char_ranges`, or `allow_char_categories` under `[[config]]` for formats that intentionally contain additional symbols or punctuation, or set `"text/allowed-chars" = "off"`.
 
 ## `text/max-file-lines`
 

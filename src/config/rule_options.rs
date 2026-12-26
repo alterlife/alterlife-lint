@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::engine::{AsciiOptions, GraphOptions, MarkdownOptions, RuleOptions};
+use crate::engine::{AllowedCharsOptions, GraphOptions, MarkdownOptions, RuleOptions};
 
 const VALID_UNICODE_CATEGORIES: &[&str] = &[
     "Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No", "Pc", "Pd", "Ps", "Pe", "Pi",
@@ -10,13 +10,13 @@ const VALID_UNICODE_CATEGORIES: &[&str] = &[
 const MAX_UNICODE_SCALAR: u32 = 0x10_FFFF;
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct AsciiRuleOverrides {
+pub(super) struct AllowedCharsOverrides {
     pub allow_doc_unicode: Option<bool>,
     pub allow_ranges: Option<Vec<(u32, u32)>>,
     pub allow_categories: Option<Vec<String>>,
 }
 
-impl AsciiRuleOverrides {
+impl AllowedCharsOverrides {
     pub(super) fn compile(
         allow_doc_unicode: Option<bool>,
         allow_ranges: Option<Vec<[u32; 2]>>,
@@ -37,7 +37,7 @@ impl AsciiRuleOverrides {
         })
     }
 
-    fn apply_to(&self, target: &mut AsciiOptions) {
+    fn apply_to(&self, target: &mut AllowedCharsOptions) {
         if let Some(flag) = self.allow_doc_unicode {
             target.allow_doc_unicode = flag;
         }
@@ -102,14 +102,14 @@ impl GraphRuleOverrides {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct RuleOptionOverrides {
-    pub ascii: AsciiRuleOverrides,
+    pub allowed_chars: AllowedCharsOverrides,
     pub markdown: MarkdownRuleOverrides,
     pub graph: GraphRuleOverrides,
 }
 
 impl RuleOptionOverrides {
     pub(super) fn apply_to(&self, target: &mut RuleOptions) {
-        self.ascii.apply_to(&mut target.ascii);
+        self.allowed_chars.apply_to(&mut target.allowed_chars);
         self.markdown.apply_to(&mut target.markdown);
         self.graph.apply_to(&mut target.graph);
     }
@@ -121,7 +121,7 @@ fn validate_unicode_codepoint_ranges(ranges: Vec<[u32; 2]>) -> io::Result<Vec<(u
         if start > end || end > MAX_UNICODE_SCALAR {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Invalid ascii_allow_ranges entry [{start}, {end}]"),
+                format!("Invalid allow_char_ranges entry [{start}, {end}]"),
             ));
         }
         validated.push((start, end));
@@ -134,7 +134,7 @@ fn validate_unicode_categories(categories: Vec<String>) -> io::Result<Vec<String
         if !VALID_UNICODE_CATEGORIES.contains(&category.as_str()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Invalid Unicode general category '{category}' in ascii_allow_categories"),
+                format!("Invalid Unicode general category '{category}' in allow_char_categories"),
             ));
         }
     }

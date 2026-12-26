@@ -18,7 +18,7 @@ use crate::engine::Rule;
 
 pub fn builtin_rules() -> Vec<Box<dyn Rule>> {
     vec![
-        Box::new(text_encoding::AsciiRule),
+        Box::new(text_encoding::AllowedCharsRule),
         Box::new(text_encoding::MaxFileLinesRule),
         Box::new(markdown_frontmatter::RequireFrontmatterRule),
         Box::new(markdown_line_refs::ValidLineRefsRule),

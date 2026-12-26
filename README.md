@@ -18,8 +18,8 @@ See [docs/rules.md](docs/rules.md) for the rule list and defaults.
 | Python | `.py` | `python` | Tree-sitter Python AST. `tmp_path` is exempt from naming checks in tests. |
 | Astro | `.astro` | -- (embedded) | Extracts `---` frontmatter and executable `<script>` tags as TypeScript with original line offsets. `hygiene/unused-private-fn` is off by default. |
 | Svelte | `.svelte` | -- (embedded) | Extracts executable `<script>` tags (JS by default, TS for `lang="ts"`) with original line offsets. `hygiene/unused-private-fn` is off by default. |
-| Markdown | `.md` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). Emoji sequences are allowed globally; `allow_doc_unicode` adds arrows, box-drawing, block elements, geometric shapes, and Braille. |
-| Config / Style | `.json`, `.yml`, `.yaml`, `.toml`, `.css` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). |
+| Markdown | `.md` | -- (text only) | File-level checks only (`text/allowed-chars`, `[[custom_rules]]`). Emoji sequences and Unicode letters/marks/digits are allowed globally; `allow_doc_unicode` adds arrows, box-drawing, block elements, geometric shapes, and Braille. |
+| Config / Style | `.json`, `.yml`, `.yaml`, `.toml`, `.css` | -- (text only) | File-level checks only (`text/allowed-chars`, `[[custom_rules]]`). |
 
 Custom extensions can be mapped to an AST parser with `[[config]]` and `parser = "<name>"`.
 
@@ -54,7 +54,7 @@ cargo install --git https://github.com/alterlife/alterlife-lint
 
 ### `lint`
 
-`--profile strict` is the default (`error` on all rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/ascii`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`.
+`--profile strict` is the default (`error` on all rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/allowed-chars`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`.
 
 ```sh
 alterlife-lint lint .
@@ -132,7 +132,7 @@ allow_functions = ["routeHandler"]
 
 [[config]]
 files = ["notes/**"]
-rules = { "text/ascii" = "warn" }
+rules = { "text/allowed-chars" = "warn" }
 
 [[config]]
 files = ["**/*.custom"]

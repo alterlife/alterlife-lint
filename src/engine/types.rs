@@ -127,7 +127,7 @@ impl RuleDescriptor {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct AsciiOptions {
+pub struct AllowedCharsOptions {
     pub allow_doc_unicode: bool,
     pub allow_ranges: Vec<(u32, u32)>,
     pub allow_categories: Vec<String>,
@@ -171,7 +171,7 @@ pub struct GraphOptions {
 pub struct RuleOptions {
     pub limits: LimitsConfig,
     pub naming: NamingConfig,
-    pub ascii: AsciiOptions,
+    pub allowed_chars: AllowedCharsOptions,
     pub markdown: MarkdownOptions,
     pub graph: GraphOptions,
     pub check_max_file_lines: bool,

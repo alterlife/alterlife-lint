@@ -19,7 +19,7 @@ pub use catalog::RuleCatalog;
 pub use registry::{RuleFrame, RuleRegistry};
 pub use rule::{FixedDiagnostic, Rule, RuleContext};
 pub use types::{
-    AsciiOptions, Diagnostic, DocumentEvent, FileEvent, FilePlan, FilePolicy, FileTarget,
+    AllowedCharsOptions, Diagnostic, DocumentEvent, FileEvent, FilePlan, FilePolicy, FileTarget,
     GraphOptions, LimitsConfig, LintEvent, MarkdownOptions, NamingConfig, NodeEvent, NodeSelector,
     Profile, RuleDescriptor, RuleOptions, Severity, Subscriptions, TestScope, UnitEvent,
     WorkspaceIndex,
