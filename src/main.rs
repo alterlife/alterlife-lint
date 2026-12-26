@@ -73,6 +73,12 @@ enum Commands {
         #[arg(required = true)]
         targets: Vec<PathBuf>,
     },
+    FindSymbols {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long = "name", required = true)]
+        names: Vec<String>,
+    },
     Lint {
         #[arg(long, value_enum, default_value_t = LintFormat::Text)]
         format: LintFormat,
@@ -93,6 +99,7 @@ fn main() -> ExitCode {
             paths,
         } => run_index_command(&paths),
         Commands::FindImporters { root, targets } => run_find_importers_command(&root, &targets),
+        Commands::FindSymbols { root, names } => run_find_symbols_command(&root, &names),
         Commands::Lint {
             format,
             config: config_path,
@@ -128,6 +135,19 @@ fn run_find_importers_command(root: &Path, targets: &[PathBuf]) -> ExitCode {
         }
         Err(error) => {
             eprintln!("Error finding importers: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_find_symbols_command(root: &Path, names: &[String]) -> ExitCode {
+    match discover::symbol_lookup::run_find_symbols(root, names) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Error finding symbols: {error}");
             ExitCode::from(2)
         }
     }

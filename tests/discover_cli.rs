@@ -21,6 +21,21 @@ fn run_find_importers_json(root: &Path, targets: &[&str]) -> Vec<serde_json::Val
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn run_find_symbols_json(root: &Path, names: &[&str]) -> Vec<serde_json::Value> {
+    let mut command = Command::new(bin_path());
+    command.args(["find-symbols", "--root"]).arg(root);
+    for name in names {
+        command.args(["--name", name]);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 #[test]
 fn finds_polyglot_and_embedded_script_importers_with_expected_schema() {
     let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-polyglot");
@@ -186,4 +201,97 @@ fn returns_exit_code_two_for_invalid_root_or_target_paths() {
 
     let _ = fs::remove_dir_all(&work_dir);
     let _ = fs::remove_dir_all(&outside_dir);
+}
+
+#[test]
+fn finds_polyglot_symbols_with_expected_schema_and_empty_matches() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-symbols-polyglot");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(work_dir.join("src")).unwrap();
+    fs::create_dir_all(work_dir.join("pages")).unwrap();
+
+    fs::write(work_dir.join("src/auth.rs"), "pub fn verify() {}\n").unwrap();
+    fs::write(
+        work_dir.join("src/client.ts"),
+        "export function verify() {\n  return true;\n}\n",
+    )
+    .unwrap();
+    fs::write(work_dir.join("src/worker.py"), "class Runner:\n    pass\n").unwrap();
+    fs::write(
+        work_dir.join("pages/home.astro"),
+        "---\nfunction buildPage() {\n  return 1;\n}\n---\n<main />\n",
+    )
+    .unwrap();
+
+    let hits = run_find_symbols_json(&work_dir, &["verify", "Runner", "buildPage", "verify"]);
+    assert_eq!(hits.len(), 4, "{hits:?}");
+
+    assert_eq!(hits[0]["name"], "Runner");
+    assert_eq!(hits[0]["kind"], "class");
+    assert_eq!(hits[0]["path"], "src/worker.py");
+    assert_eq!(hits[0]["line"], 1);
+
+    assert_eq!(hits[1]["name"], "buildPage");
+    assert_eq!(hits[1]["kind"], "function");
+    assert_eq!(hits[1]["path"], "pages/home.astro");
+    assert_eq!(hits[1]["line"], 2);
+
+    assert_eq!(hits[2]["name"], "verify");
+    assert_eq!(hits[2]["kind"], "function");
+    assert_eq!(hits[2]["path"], "src/auth.rs");
+    assert_eq!(hits[2]["line"], 1);
+
+    assert_eq!(hits[3]["name"], "verify");
+    assert_eq!(hits[3]["kind"], "function");
+    assert_eq!(hits[3]["path"], "src/client.ts");
+    assert_eq!(hits[3]["line"], 1);
+
+    let missing = run_find_symbols_json(&work_dir, &["doesNotExist"]);
+    assert!(missing.is_empty(), "{missing:?}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
+fn returns_exit_code_two_for_invalid_find_symbols_arguments() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-symbols-errors");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let sample_file = work_dir.join("sample.rs");
+    fs::write(&sample_file, "pub fn sample() {}\n").unwrap();
+
+    let missing_root = Command::new(bin_path())
+        .args(["find-symbols", "--root"])
+        .arg(work_dir.join("missing"))
+        .args(["--name", "sample"])
+        .output()
+        .unwrap();
+    assert_eq!(missing_root.status.code(), Some(2));
+
+    let file_root = Command::new(bin_path())
+        .args(["find-symbols", "--root"])
+        .arg(&sample_file)
+        .args(["--name", "sample"])
+        .output()
+        .unwrap();
+    assert_eq!(file_root.status.code(), Some(2));
+
+    let empty_name = Command::new(bin_path())
+        .args(["find-symbols", "--root"])
+        .arg(&work_dir)
+        .args(["--name", ""])
+        .output()
+        .unwrap();
+    assert_eq!(empty_name.status.code(), Some(2));
+
+    let blank_name = Command::new(bin_path())
+        .args(["find-symbols", "--root"])
+        .arg(&work_dir)
+        .args(["--name", "   "])
+        .output()
+        .unwrap();
+    assert_eq!(blank_name.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&work_dir);
 }
