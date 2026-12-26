@@ -1,32 +1,22 @@
 mod bool_return;
-mod chains;
-pub mod complexity;
-pub mod hygiene;
-pub mod naming;
 mod ref_scan;
-mod scope;
-pub mod text;
-pub mod unused;
+pub mod rule_registry;
+pub mod rules;
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tree_sitter::Node;
 
-use crate::config::{LintConfig, Profile, Severity};
-use crate::languages::markup::is_markup_extension;
-use crate::languages::{
-    analyzer_for, is_comment_kind, is_supported_code_file, parse_source, path_extension,
-    resolve_source_units, Analyzer,
+use crate::config::{LintConfig, Profile, ResolvedFileConfig, Severity};
+use crate::file_discovery::{collect_target_files, read_utf8_if_text};
+use crate::parsers::{
+    analyzer_for, is_comment_kind, parse_source, path_extension, resolve_source_units_with_parser,
+    Analyzer, SourceUnit,
 };
-use crate::walker::collect_target_files;
 
-const TEXT_EXTENSIONS: &[&str] = &[
-    "rs", "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx", "py", "json", "md", "yml", "yaml",
-    "toml", "css", "astro", "svelte",
-];
+use rule_registry::{FileEvent, NodeEvent, NodeSelector, RuleContext, RuleRegistry, UnitEvent};
 
 #[derive(Debug, Clone, Copy)]
 pub struct SourcePos {
@@ -59,23 +49,46 @@ impl LintReport {
 pub struct LintSession<'a> {
     pub config: &'a LintConfig,
     pub path: &'a Path,
+    resolved: &'a ResolvedFileConfig,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> LintSession<'a> {
-    pub fn new(config: &'a LintConfig, path: &'a Path) -> Self {
+    pub fn with_resolved(
+        config: &'a LintConfig,
+        path: &'a Path,
+        resolved: &'a ResolvedFileConfig,
+    ) -> Self {
         Self {
             config,
             path,
+            resolved,
             diagnostics: Vec::new(),
         }
     }
 
     pub fn emit(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
-        let severity = self.config.rule_severity(rule);
+        let severity = self.resolved.severity(rule);
         if severity == Severity::Off {
             return;
         }
+        self.push_diagnostic(position, rule, severity, message);
+    }
+
+    pub fn emit_review(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
+        if self.resolved.severity(rule) == Severity::Off {
+            return;
+        }
+        self.push_diagnostic(position, rule, Severity::Review, message);
+    }
+
+    fn push_diagnostic(
+        &mut self,
+        position: SourcePos,
+        rule: &str,
+        severity: Severity,
+        message: impl Into<String>,
+    ) {
         self.diagnostics.push(Diagnostic {
             path: self.path.to_string_lossy().into_owned(),
             line: position.line,
@@ -94,17 +107,17 @@ pub struct AstContext<'a> {
     pub in_tests: bool,
 }
 
-/// Runs text gates and analyzer AST lint passes over all matching files under `paths`.
 pub fn run_lint(
     paths: &[PathBuf],
     explicit_config: Option<&Path>,
     profile: Option<Profile>,
 ) -> io::Result<LintReport> {
     let config = LintConfig::load(explicit_config, profile, paths)?;
-    let files = collect_target_files(paths, &config.exclude)?;
+    let files = collect_target_files(paths, &config.excludes, config.base_dir.as_deref())?;
+    let registry = rules::build_default_registry();
     let mut diagnostics = Vec::new();
     for file in files {
-        lint_file(&file, &config, &mut diagnostics)?;
+        lint_file(&file, &config, &registry, &mut diagnostics)?;
     }
     Ok(LintReport { diagnostics })
 }
@@ -112,150 +125,185 @@ pub fn run_lint(
 fn lint_file(
     path: &Path,
     config: &LintConfig,
+    registry: &RuleRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> io::Result<()> {
     let extension = path_extension(path);
-    if !TEXT_EXTENSIONS.contains(&extension.as_str()) {
+    let resolved = config.resolve_for_path(path, &extension);
+    let has_custom = config.has_matching_custom_rule(&resolved.match_key);
+    if !resolved.should_lint_builtin && !has_custom {
         return Ok(());
     }
-
-    let content = fs::read_to_string(path)?;
-    let mut session = LintSession::new(config, path);
-    text::check_text_gates(&content, &extension, path, &mut session);
-    if is_supported_code_file(path) {
-        lint_code_units(&content, path, &mut session);
+    let Some(content) = read_utf8_if_text(path)? else {
+        return Ok(());
+    };
+    if has_custom {
+        run_custom_file_rules(path, &content, &resolved.match_key, config, diagnostics);
     }
-    diagnostics.extend(session.diagnostics);
+    if !resolved.should_lint_builtin {
+        return Ok(());
+    }
+    let file_context = RuleContext {
+        config,
+        file_config: &resolved,
+        path,
+        analyzer: None,
+        in_tests: resolved.in_tests,
+    };
+    registry.dispatch_file(
+        FileEvent {
+            content: &content,
+            path,
+        },
+        &file_context,
+        diagnostics,
+    );
+
+    for unit in resolve_source_units_with_parser(path, &content, resolved.parser_override) {
+        lint_source_unit(&unit, &file_context, registry, diagnostics);
+    }
     Ok(())
 }
 
-fn lint_code_units(content: &str, path: &Path, session: &mut LintSession<'_>) {
-    let in_tests = is_test_path(path);
-    let is_embedded = is_markup_extension(&path_extension(path));
-    if !in_tests {
-        text::check_file_line_limit(content, session);
-    }
-    for unit in resolve_source_units(path, content) {
-        lint_source_unit(&unit, in_tests, is_embedded, session);
+fn run_custom_file_rules(
+    path: &Path,
+    content: &str,
+    match_key: &str,
+    config: &LintConfig,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for custom_rule in &config.custom_rules {
+        if custom_rule.severity == Severity::Off || !custom_rule.matches_key(match_key) {
+            continue;
+        }
+        for (line, column) in custom_rule.find_matches(content) {
+            diagnostics.push(Diagnostic {
+                path: path.to_string_lossy().into_owned(),
+                line,
+                column,
+                rule: custom_rule.id.clone(),
+                severity: custom_rule.severity,
+                message: custom_rule.message.clone(),
+            });
+        }
     }
 }
 
+struct WalkEnv<'a> {
+    bytes: &'a [u8],
+    line_offset: usize,
+    registry: &'a RuleRegistry,
+}
+
 fn lint_source_unit(
-    unit: &crate::languages::SourceUnit,
-    in_tests: bool,
-    is_embedded: bool,
-    session: &mut LintSession<'_>,
+    unit: &SourceUnit,
+    file_context: &RuleContext<'_>,
+    registry: &RuleRegistry,
+    diagnostics: &mut Vec<Diagnostic>,
 ) {
     let analyzer = analyzer_for(unit.kind);
     let Some(tree) = parse_source(analyzer, &unit.code) else {
         return;
     };
     let root = tree.root_node();
+    let base_context = RuleContext {
+        config: file_context.config,
+        file_config: file_context.file_config,
+        path: file_context.path,
+        analyzer: Some(analyzer),
+        in_tests: file_context.in_tests,
+    };
     if root.has_error() {
-        if let Some(err_node) = find_first_error(root) {
-            session.emit(
-                SourcePos {
-                    line: err_node.start_position().row + 1 + unit.line_offset,
-                    column: err_node.start_position().column + 1,
-                },
-                "syntax",
+        if let Some(error_node) = find_first_error(root) {
+            base_context.emit(
+                error_node.start_position().row + 1 + unit.line_offset,
+                error_node.start_position().column + 1,
+                "hygiene/syntax",
                 "Syntax parse error",
+                diagnostics,
             );
         }
     }
-    let ast_ctx = AstContext {
-        analyzer,
-        bytes: unit.code.as_bytes(),
+    let bytes = unit.code.as_bytes();
+    let walk_env = WalkEnv {
+        bytes,
         line_offset: unit.line_offset,
-        in_tests,
+        registry,
     };
-    let mut comment_lines = 0usize;
-    walk_ast(root, &ast_ctx, session, &mut comment_lines);
-    if !is_embedded {
-        unused::check_file_unused(root, &ast_ctx, session);
-    }
-    if !in_tests {
-        hygiene::check_comment_ratio(&unit.code, comment_lines, unit.line_offset, session);
-    }
+    walk_ast(root, &base_context, &walk_env, diagnostics);
+    let exit_unit = UnitEvent {
+        root,
+        bytes,
+        line_offset: unit.line_offset,
+    };
+    registry.dispatch_unit_exit(exit_unit, &base_context, diagnostics);
 }
 
 fn walk_ast(
     node: Node<'_>,
-    ast_ctx: &AstContext<'_>,
-    session: &mut LintSession<'_>,
-    comment_lines: &mut usize,
+    context: &RuleContext<'_>,
+    walk_env: &WalkEnv<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let scoped_ctx = AstContext {
-        analyzer: ast_ctx.analyzer,
-        bytes: ast_ctx.bytes,
-        line_offset: ast_ctx.line_offset,
-        in_tests: ast_ctx.in_tests || ast_ctx.analyzer.is_test_module(node, ast_ctx.bytes),
+    let Some(analyzer) = context.analyzer else {
+        return;
     };
-    let position = SourcePos {
-        line: node.start_position().row + 1 + scoped_ctx.line_offset,
-        column: node.start_position().column + 1,
+    let scoped_context = RuleContext {
+        config: context.config,
+        file_config: context.file_config,
+        path: context.path,
+        analyzer: context.analyzer,
+        in_tests: context.in_tests || analyzer.is_test_module(node, walk_env.bytes),
     };
     if is_comment_kind(node.kind()) {
-        *comment_lines += node.end_position().row - node.start_position().row + 1;
-        hygiene::check_comment(node, &scoped_ctx, position, session);
+        walk_env.registry.dispatch_node_enter(
+            NodeEvent {
+                selector: NodeSelector::Comment,
+                node,
+                bytes: walk_env.bytes,
+                line_offset: walk_env.line_offset,
+            },
+            &scoped_context,
+            diagnostics,
+        );
         return;
     }
-    inspect_non_comment_node(node, &scoped_ctx, position, session);
+    dispatch_non_comment(node, walk_env, &scoped_context, diagnostics);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_ast(child, &scoped_ctx, session, comment_lines);
+        walk_ast(child, &scoped_context, walk_env, diagnostics);
     }
 }
 
-fn inspect_non_comment_node(
+fn dispatch_non_comment(
     node: Node<'_>,
-    ast_ctx: &AstContext<'_>,
-    position: SourcePos,
-    session: &mut LintSession<'_>,
+    walk_env: &WalkEnv<'_>,
+    context: &RuleContext<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let syntax = ast_ctx.analyzer.syntax();
-    if !ast_ctx.in_tests {
-        if let Some((rule, message)) = ast_ctx.analyzer.check_safety(node, ast_ctx.bytes) {
-            session.emit(position, rule, message);
-        }
-        if ast_ctx.analyzer.is_suppressed_attr(node, ast_ctx.bytes) {
-            session.emit(
-                position,
-                "no-suppression",
-                "Lint suppression attribute is disallowed outside tests",
-            );
-        }
-        if let Some(message) = ast_ctx.analyzer.check_swallowed_error(node, ast_ctx.bytes) {
-            session.emit(position, "no-swallowed-error", message);
-        }
-    }
-    hygiene::check_terse_patterns(node, ast_ctx, position, session);
-    if syntax.is_block(node.kind()) {
-        unused::check_unreachable_in_block(node, ast_ctx, session);
-    }
+    let Some(analyzer) = context.analyzer else {
+        return;
+    };
+    let syntax = analyzer.syntax();
+    let emit_selector = |selector: NodeSelector, out: &mut Vec<Diagnostic>| {
+        walk_env.registry.dispatch_node_enter(
+            NodeEvent {
+                selector,
+                node,
+                bytes: walk_env.bytes,
+                line_offset: walk_env.line_offset,
+            },
+            context,
+            out,
+        );
+    };
+    emit_selector(NodeSelector::AnyNode, diagnostics);
     if syntax.is_function(node.kind()) {
-        complexity::check_function_limits(node, ast_ctx, position, session);
-        naming::check_function_name(node, ast_ctx, session);
-        unused::check_unused_locals(node, ast_ctx, session);
+        emit_selector(NodeSelector::Function, diagnostics);
     }
-    if naming::is_binding_identifier_node(node, ast_ctx.analyzer) {
-        naming::check_binding_identifier(node, ast_ctx, position, session);
+    if rules::identifier_naming::is_binding_identifier_node(node, analyzer) {
+        emit_selector(NodeSelector::BindingIdentifier, diagnostics);
     }
-}
-
-fn is_test_path(path: &Path) -> bool {
-    let file_name = path
-        .file_name()
-        .and_then(|os_str| os_str.to_str())
-        .unwrap_or("");
-    path.components()
-        .any(|component| component.as_os_str() == "tests")
-        || file_name == "tests.rs"
-        || file_name.ends_with("_test.rs")
-        || file_name.ends_with("_test.py")
-        || file_name.contains(".test.")
-        || file_name.contains(".spec.")
-        || file_name.starts_with("test_")
 }
 
 fn find_first_error(node: Node<'_>) -> Option<Node<'_>> {
@@ -271,25 +319,4 @@ fn find_first_error(node: Node<'_>) -> Option<Node<'_>> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_standard_and_language_specific_test_paths() {
-        for p in [
-            "tests/index.rs",
-            "src/languages/rust/tests.rs",
-            "pkg/auth_test.rs",
-            "pkg/auth_test.py",
-            "src/app.test.ts",
-            "src/app.spec.tsx",
-            "test_runner.py",
-        ] {
-            assert!(is_test_path(Path::new(p)), "expected test path: {p}");
-        }
-        assert!(!is_test_path(Path::new("src/config.rs")));
-    }
 }

@@ -6,7 +6,9 @@ description = "Native Tree-sitter AST indexer and deterministic polyglot linter"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+globset = "0.4"
 ignore = "0.4"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
@@ -17,7 +19,16 @@ tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
 
 [lints.rust]
+unsafe_code = "forbid"
 dead_code = "deny"
 unused_imports = "deny"
 unused_variables = "deny"
 unreachable_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+needless_else = "deny"
+bool_comparison = "deny"
+unused_result_ok = "deny"

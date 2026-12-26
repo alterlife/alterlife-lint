@@ -29,63 +29,6 @@ pub(super) fn visit_ref_idents(
     }
 }
 
-pub(super) fn collect_param_read_nodes<'a>(param: Node<'a>, out: &mut Vec<Node<'a>>) {
-    let default_expression = param
-        .child_by_field_name("value")
-        .or_else(|| param.child_by_field_name("right"));
-    if let Some(default_node) = default_expression {
-        out.push(default_node);
-    }
-    if let Some(pattern) = param
-        .child_by_field_name("pattern")
-        .or_else(|| param.child_by_field_name("left"))
-    {
-        collect_pattern_read_nodes(pattern, out);
-    } else if default_expression.is_none() {
-        collect_pattern_read_nodes(param, out);
-    }
-}
-
-pub(super) fn collect_pattern_read_nodes<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
-    match node.kind() {
-        "subscript" | "subscript_expression" | "attribute" | "member_expression" => {
-            out.push(node);
-        }
-        "assignment_pattern" | "object_assignment_pattern" => {
-            collect_assignment_pattern_reads(node, out);
-        }
-        "pair_pattern" => collect_pair_pattern_reads(node, out),
-        "object_pattern" | "array_pattern" | "pattern_list" | "tuple_pattern" | "list_pattern" => {
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                collect_pattern_read_nodes(child, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_assignment_pattern_reads<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
-    if let Some(left) = node.child_by_field_name("left") {
-        collect_pattern_read_nodes(left, out);
-    }
-    if let Some(default_value) = node.child_by_field_name("right") {
-        out.push(default_value);
-    }
-}
-
-fn collect_pair_pattern_reads<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
-    if let Some(key) = node
-        .child_by_field_name("key")
-        .filter(|child| child.kind() == "computed_property_name")
-    {
-        out.push(key);
-    }
-    if let Some(value) = node.child_by_field_name("value") {
-        collect_pattern_read_nodes(value, out);
-    }
-}
-
 fn is_macro_format_string(node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
     ast_ctx.analyzer.has_format_string_refs()
         && node.kind() == "string_literal"

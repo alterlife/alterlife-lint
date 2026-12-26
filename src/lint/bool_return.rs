@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
-use crate::languages::{is_comment_kind, SyntaxKinds};
 use crate::lint::AstContext;
+use crate::parsers::{is_comment_kind, SyntaxKinds};
 
 pub(super) fn has_inferred_boolean_return(fn_node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
     let Some(body) = fn_node.child_by_field_name("body").filter(|_| {
@@ -232,9 +232,9 @@ fn is_bool_call(expression: Node<'_>, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::languages::parse_source;
-    use crate::languages::python::PYTHON;
-    use crate::languages::script::JAVASCRIPT;
+    use crate::parsers::ecmascript::JAVASCRIPT;
+    use crate::parsers::parse_source;
+    use crate::parsers::python::PYTHON;
 
     #[test]
     fn infers_boolean_returns_only_when_all_paths_return_booleans() {

@@ -1,11 +1,43 @@
 # alterlife-lint
 
-Single static Tree-sitter binary for **code hygiene linting** and **AST symbol/import indexing** across Rust, TypeScript/TSX, JavaScript/JSX, Python, Astro/Svelte, and Markdown -- no Node, Python, or LSP required.
+`alterlife-lint` is a standalone Rust binary for deterministic linting and AST indexing. It requires no Node, Python, or language server at runtime.
 
-## Two Tools in One Binary
+- **`lint`**: parses supported source files with Tree-sitter and checks text files against configurable rules (`text/*`, `complexity/*`, `hygiene/*`, `naming/*`) and custom regex rules (`[[custom_rules]]`).
+- **`index`**: parses supported source files with Tree-sitter and prints top-level symbols and imports as JSON.
 
-1. **`lint` (CI & Local Quality Gate)** -- catches high complexity, deep nesting, oversized functions, unused/unreachable code, vague naming, debug prints, `TODO`s, and unsafe patterns ([rule reference](docs/rules.md)).
-2. **`index` (Polyglot AST Graph)** -- emits top-level symbol definitions and imports per file as JSON for dependency tracing, code search, and LLM agent context.
+See [docs/rules.md](docs/rules.md) for the rule list and defaults.
+
+## Supported Languages & File Types
+
+| Language / Format | Extensions | `parser` name | Notes |
+|---|---|---|---|
+| Rust | `.rs` | `rust` | Tree-sitter Rust AST. Safety, unwrap, debug-print, and import checks stay in `rustc`/`clippy`. |
+| TypeScript | `.ts`, `.mts`, `.cts` | `typescript` | Tree-sitter TypeScript AST. |
+| TSX | `.tsx` | `tsx` | Tree-sitter TSX AST. |
+| JavaScript / JSX | `.js`, `.mjs`, `.cjs`, `.jsx` | `javascript` | Tree-sitter JavaScript AST. |
+| Python | `.py` | `python` | Tree-sitter Python AST. `tmp_path` is exempt from naming checks in tests. |
+| Astro | `.astro` | -- (embedded) | Extracts `---` frontmatter and executable `<script>` tags as TypeScript with original line offsets. `hygiene/unused-private-fn` is off by default. |
+| Svelte | `.svelte` | -- (embedded) | Extracts executable `<script>` tags (JS by default, TS for `lang="ts"`) with original line offsets. `hygiene/unused-private-fn` is off by default. |
+| Markdown | `.md` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). Emoji sequences are allowed globally; `allow_doc_unicode` adds arrows, box-drawing, block elements, geometric shapes, and Braille. |
+| Config / Style | `.json`, `.yml`, `.yaml`, `.toml`, `.css` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). |
+
+Custom extensions can be mapped to an AST parser with `[[config]]` and `parser = "<name>"`.
+
+## Native Linter Equivalents
+
+Checks already covered with full type and control-flow analysis by language compilers and linters are intentionally omitted from `alterlife-lint`. Configure them directly in each project:
+
+| Check | Rust (`Cargo.toml` / `clippy.toml`) | Python (`pyproject.toml` Ruff) | TypeScript / JS (`tsconfig` / ESLint) |
+|---|---|---|---|
+| No `unsafe` | `unsafe_code = "forbid"` | -- | -- |
+| No `.unwrap()` / `.expect()` | `unwrap_used = "deny"`, `expect_used = "deny"` | -- | -- |
+| No `dbg!` / debug prints | `dbg_macro = "deny"` (`print_stdout` / `print_stderr` for libs) | `T20` | `no-console` |
+| No swallowed errors | `unused_result_ok = "deny"` | `S110`, `BLE001` | `no-empty` |
+| No redundant `else` after exit | `needless_else = "deny"` | `RET505` | `no-else-return` |
+| No redundant bool compare | `bool_comparison = "deny"` | `E712`, `SIM210` | -- |
+| Unreachable code | `unreachable_code = "deny"` | type checker | `allowUnreachableCode: false`, `no-unreachable` |
+| Unused locals / params | `unused_variables = "deny"` | `F841`, `ARG` | `noUnusedLocals`, `noUnusedParameters` |
+| Unused imports | `unused_imports = "deny"` | `F401` | `no-unused-vars` / unused-imports |
 
 ## Install
 
@@ -18,29 +50,27 @@ nix profile add github:alterlife/alterlife-lint
 cargo install --git https://github.com/alterlife/alterlife-lint
 ```
 
-GitHub Actions:
-
-```yaml
-- uses: alterlife/alterlife-lint@main
-  with:
-    paths: "."
-```
-
 ## Usage
 
-### `lint` (`--profile strict` by default)
+### `lint`
+
+`--profile strict` is the default (`error` on all rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/ascii`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`.
 
 ```sh
 alterlife-lint lint .
 alterlife-lint lint --profile standard .
+alterlife-lint lint --config path/to/alterlife-lint.toml src/
+alterlife-lint lint --format json .
 ```
 
 ```text
-src/router.ts:18:1: [max-complexity] Cyclomatic complexity is 11 (max 10) (error)
-src/router.ts:24:3: [no-debug-print] Debug print found outside tests (error)
+src/router.ts:18:1: [complexity/max-cyclomatic] Cyclomatic complexity is 11 (max 10) (error)
+src/router.ts:24:3: [hygiene/no-narration-comment] Comment narrates process steps or diff history (error)
 ```
 
-Exit codes: `0` clean (or warnings only), `1` errors found, `2` invalid arguments or config.
+Exit codes: `0` clean, `warn`, or `review` only; `1` errors found; `2` invalid arguments or config.
+
+Severities in `alterlife-lint.toml`: `error` (fails CI), `warn` (likely issue, exits `0`), `review` (surfaces context-dependent sites for human or LLM review, exits `0`), and `off` (disabled).
 
 ### `index`
 
@@ -58,26 +88,87 @@ alterlife-lint index src/
 ]
 ```
 
+## CI (GitHub Actions)
+
+`action.yml` downloads a release tarball for Linux/macOS (`x86_64` or `arm64`), verifies its SHA-256 checksum, and runs `alterlife-lint lint`.
+
+```yaml
+- uses: alterlife/alterlife-lint@v0.1.0
+  with:
+    paths: "src tests"        # space-separated, default "."
+    profile: "strict"         # optional: strict or standard
+    version: "v0.1.0"         # release tag, default "latest"
+    extra-args: "--config alterlife-lint.toml"
+```
+
+Pin both the action ref and `version` tag for repeatable CI builds.
+
 ## Configuration (`alterlife-lint.toml`)
 
-Auto-discovered in ancestor directories, or passed via `--config`:
+`lint` auto-discovers `alterlife-lint.toml` in ancestor directories or reads `--config`. Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
+
+Override rules or allowlist repo conventions in `alterlife-lint.toml` (full rule list and details in [docs/rules.md](docs/rules.md)):
 
 ```toml
-profile = "strict"
-exclude = ["**/generated/**", "vendor/**"]
+extends = ["preset:strict"]
+ignores = ["**/generated/**", "vendor/**"]
 
 [rules]
-no-debug-print = "warn"
-single-letter-id = "off"
+"hygiene/no-narration-comment" = "warn"
+"naming/single-letter-id" = "off"
 
 [limits]
-max_complexity = 10
-max_nesting = 3
+max_file_lines = 500
 max_function_lines = 75
+max_statements = 30
+max_complexity = 10
 max_cognitive_complexity = 15
-max_chain_depth = 5
+max_nesting = 3
+max_params = 5
 
 [naming]
 allow_identifiers = ["cfg"]
 allow_functions = ["routeHandler"]
+
+[[config]]
+files = ["notes/**"]
+rules = { "text/ascii" = "warn" }
+
+[[config]]
+files = ["**/*.custom"]
+parser = "typescript"
+
+[[custom_rules]]
+id = "custom/no-marker"
+match = "file"
+severity = "error"
+message = "Forbidden marker"
+files = ["notes/*.txt"]
+pattern = "forbidden_marker"
 ```
+
+Precedence order (later entries win):
+1. `extends` (`preset:core`, `preset:strict`, or local TOML files; diamond graphs load each file once, and `[limits]` merges per field)
+2. `profile` (fills only non-explicit rules)
+3. Default preset blocks (`CODE_FILE_GLOBS` for `text/max-file-lines`, `.md` Unicode, `.astro`/`.svelte` embedded scripts, test paths)
+4. Explicit top-level `[rules]` entries
+5. User `[[config]]` blocks in file order
+
+Globs in `ignores`, `[[config]].files`, and `[[custom_rules]].files` match relative to the root config file directory with `*` and `?` not crossing `/`.
+
+## How It Works
+
+```mermaid
+flowchart LR
+    Config["Load config (lint only)"] --> Walk["Discover files"]
+    Walk --> LintFiles["File checks + custom regex"]
+    LintFiles --> Parse["Parse source units (Tree-sitter)"]
+    Parse --> AstRules["AST rule checks"]
+    AstRules --> Report["stderr text / stdout JSON"]
+    Walk --> IndexParse["Parse code files only"]
+    IndexParse --> IndexOut["stdout JSON"]
+```
+
+- **Single-file AST scope**: Each file or embedded script unit is parsed in isolation without type checking or a cross-file call graph. Astro/Svelte scripts turn off `hygiene/unused-private-fn` by default.
+- **File discovery**: Honors `.gitignore`, skips directories listed in `HARD_IGNORED_DIRS` ([src/file_discovery.rs](src/file_discovery.rs)), applies `ignores` globs during `lint`, and drops binary or non-UTF-8 files.
+- **`lint` vs `index`**: `lint` runs built-in rules on default text extensions (plus paths matched by `parser` or explicit `[[config]].files` globs) and runs `match = "file"` `[[custom_rules]]` independently on matching UTF-8 files. `index` ignores `alterlife-lint.toml` and skips non-code files (`.md`, `.json`, `.yml`, `.yaml`, `.toml`, `.css`).

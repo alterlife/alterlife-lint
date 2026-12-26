@@ -6,10 +6,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crate::config::Profile;
 
 mod config;
-mod index;
-mod languages;
+mod discover;
+mod file_discovery;
 mod lint;
-mod walker;
+mod parsers;
 
 #[derive(Parser)]
 #[command(
@@ -70,7 +70,7 @@ fn main() -> ExitCode {
 }
 
 fn run_index_command(paths: &[PathBuf]) -> ExitCode {
-    match index::run_index(paths) {
+    match discover::file_index::run_index(paths) {
         Ok(json) => {
             println!("{json}");
             ExitCode::SUCCESS
@@ -127,15 +127,15 @@ fn print_json_report(report: &lint::LintReport) -> ExitCode {
 }
 
 fn print_text_report(report: &lint::LintReport) {
-    for diag in &report.diagnostics {
+    for diagnostic in &report.diagnostics {
         eprintln!(
             "{}:{}:{}: [{}] {} ({})",
-            diag.path,
-            diag.line,
-            diag.column,
-            diag.rule,
-            diag.message,
-            diag.severity.as_str()
+            diagnostic.path,
+            diagnostic.line,
+            diagnostic.column,
+            diagnostic.rule,
+            diagnostic.message,
+            diagnostic.severity.as_str()
         );
     }
 }
