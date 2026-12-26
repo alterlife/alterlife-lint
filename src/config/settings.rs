@@ -14,6 +14,13 @@ pub struct PartialLimitsConfig {
     max_params: Option<usize>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RawNamingConfig {
+    allow_identifiers: Vec<String>,
+    allow_functions: Vec<String>,
+}
+
 pub fn merge_limits_config(target: &mut LimitsConfig, incoming: PartialLimitsConfig) {
     target.max_file_lines = incoming.max_file_lines.unwrap_or(target.max_file_lines);
     target.max_function_lines = incoming
@@ -28,7 +35,7 @@ pub fn merge_limits_config(target: &mut LimitsConfig, incoming: PartialLimitsCon
     target.max_params = incoming.max_params.unwrap_or(target.max_params);
 }
 
-pub fn merge_naming_config(target: &mut NamingConfig, incoming: NamingConfig) {
+pub fn merge_naming_config(target: &mut NamingConfig, incoming: RawNamingConfig) {
     for identifier in incoming.allow_identifiers {
         if !target.allow_identifiers.contains(&identifier) {
             target.allow_identifiers.push(identifier);

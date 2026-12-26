@@ -12,6 +12,13 @@ const SYNTAX_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
     TestScope::Enforced,
 )];
 
+const NO_SUPPRESSION_DESCRIPTOR: RuleDescriptor = RuleDescriptor::builtin(
+    "hygiene/no-suppression",
+    Severity::Error,
+    Severity::Error,
+    TestScope::Skipped,
+);
+
 const COMMENT_HYGIENE_DESCRIPTORS: &[RuleDescriptor] = &[
     RuleDescriptor::builtin(
         "hygiene/no-todo",
@@ -25,12 +32,7 @@ const COMMENT_HYGIENE_DESCRIPTORS: &[RuleDescriptor] = &[
         Severity::Warn,
         TestScope::Enforced,
     ),
-    RuleDescriptor::builtin(
-        "hygiene/no-suppression",
-        Severity::Error,
-        Severity::Error,
-        TestScope::Skipped,
-    ),
+    NO_SUPPRESSION_DESCRIPTOR,
     RuleDescriptor::builtin(
         "hygiene/no-narration-comment",
         Severity::Error,
@@ -39,12 +41,7 @@ const COMMENT_HYGIENE_DESCRIPTORS: &[RuleDescriptor] = &[
     ),
 ];
 
-const SUPPRESSION_ATTR_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
-    "hygiene/no-suppression",
-    Severity::Error,
-    Severity::Error,
-    TestScope::Skipped,
-)];
+const SUPPRESSION_ATTR_DESCRIPTORS: &[RuleDescriptor] = &[NO_SUPPRESSION_DESCRIPTOR];
 
 const COMMENT_NODES: &[NodeSelector] = &[NodeSelector::Comment];
 const ANY_NODE: &[NodeSelector] = &[NodeSelector::AnyNode];
@@ -58,13 +55,13 @@ impl Rule for SyntaxRule {
 
     fn subscriptions(&self) -> Subscriptions {
         Subscriptions {
-            unit_exit: true,
+            unit_enter: true,
             ..Subscriptions::none()
         }
     }
 
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
-        let LintEvent::UnitExit(unit_event) = event else {
+        let LintEvent::UnitEnter(unit_event) = event else {
             return;
         };
         if !unit_event.root.has_error() {
@@ -115,10 +112,10 @@ impl Rule for SuppressionAttrRule {
         let LintEvent::NodeEnter(node_event) = event else {
             return;
         };
-        let Some(analyzer) = context.analyzer else {
+        let Some(language) = context.language else {
             return;
         };
-        if analyzer.is_suppressed_attr(node_event.node, node_event.bytes) {
+        if language.is_suppressed_attr(node_event.node, node_event.bytes) {
             context.emit(
                 node_event.node.start_position().row + 1 + node_event.line_offset,
                 node_event.node.start_position().column + 1,
@@ -357,14 +354,14 @@ mod tests {
         let catalog = test_catalog();
         let rules = catalog.default_rules(Profile::Strict);
         let options = RuleOptions::default();
-        let prod_ctx = RuleContext::for_test(
+        let prod_context = RuleContext::for_test(
             Path::new("app.py"),
             Some(&PYTHON),
             &options,
             &rules,
             &catalog,
         );
-        let test_ctx = RuleContext::for_test(
+        let test_context = RuleContext::for_test(
             Path::new("tests/test_app.py"),
             Some(&PYTHON),
             &options,
@@ -383,8 +380,8 @@ mod tests {
                     bytes: source.as_bytes(),
                     line_offset: 0,
                 });
-                CommentHygieneRule.on_event(event, &prod_ctx, &mut prod_out);
-                CommentHygieneRule.on_event(event, &test_ctx, &mut test_out);
+                CommentHygieneRule.on_event(event, &prod_context, &mut prod_out);
+                CommentHygieneRule.on_event(event, &test_context, &mut test_out);
             }
         }
         let prod_rules: Vec<(&str, usize)> = prod_out
@@ -406,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn emits_syntax_error_via_unit_exit() {
+    fn emits_syntax_error_via_unit_enter() {
         let source = "fn broken( {\n";
         let tree = parse_source(&RUST, source).unwrap();
         let catalog = test_catalog();
@@ -416,7 +413,7 @@ mod tests {
             RuleContext::for_test(Path::new("bad.rs"), Some(&RUST), &options, &rules, &catalog);
         let mut out = Vec::new();
         SyntaxRule.on_event(
-            LintEvent::UnitExit(UnitEvent {
+            LintEvent::UnitEnter(UnitEvent {
                 root: tree.root_node(),
                 bytes: source.as_bytes(),
                 line_offset: 0,

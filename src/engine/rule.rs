@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::parsers::Analyzer;
+use crate::parsers::LintLanguage;
 
 use super::catalog::RuleCatalog;
 use super::registry::RuleFrame;
@@ -27,7 +27,7 @@ struct DiagnosticSite<'a> {
 
 pub struct RuleContext<'a> {
     pub path: &'a Path,
-    pub analyzer: Option<&'static dyn Analyzer>,
+    pub language: Option<&'static dyn LintLanguage>,
     pub in_tests: bool,
     pub options: &'a RuleOptions,
     rules: &'a HashMap<String, Severity>,
@@ -38,12 +38,16 @@ impl<'a> RuleContext<'a> {
     pub(super) fn new(frame: &'a RuleFrame<'a>, catalog: &'a RuleCatalog) -> Self {
         Self {
             path: frame.path,
-            analyzer: frame.analyzer,
+            language: frame.language,
             in_tests: frame.in_tests,
             options: &frame.plan.options,
             rules: &frame.plan.rules,
             catalog,
         }
+    }
+
+    pub fn is_active(&self, rule_id: &str) -> bool {
+        self.active_severity(rule_id).is_some()
     }
 
     pub fn emit(
@@ -105,15 +109,14 @@ impl<'a> RuleContext<'a> {
         }
     }
 
-    pub(super) fn severity(&self, rule_id: &str) -> Severity {
+    fn severity(&self, rule_id: &str) -> Severity {
         self.rules.get(rule_id).copied().unwrap_or(Severity::Off)
     }
 
     fn active_severity(&self, rule_id: &str) -> Option<Severity> {
-        if let Some(scope) = self.catalog.test_scope(rule_id) {
-            if !scope.allows(self.in_tests) {
-                return None;
-            }
+        let scope = self.catalog.test_scope(rule_id)?;
+        if !scope.allows(self.in_tests) {
+            return None;
         }
         let severity = self.severity(rule_id);
         (severity != Severity::Off).then_some(severity)
@@ -133,14 +136,14 @@ impl<'a> RuleContext<'a> {
     #[cfg(test)]
     pub fn for_test(
         path: &'a Path,
-        analyzer: Option<&'static dyn Analyzer>,
+        language: Option<&'static dyn LintLanguage>,
         options: &'a RuleOptions,
         rules: &'a HashMap<String, Severity>,
         catalog: &'a RuleCatalog,
     ) -> Self {
         Self {
             path,
-            analyzer,
+            language,
             in_tests: false,
             options,
             rules,

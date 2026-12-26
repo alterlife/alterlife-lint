@@ -10,8 +10,17 @@ use tree_sitter::{Language, Node, Parser, Tree};
 
 use symbol_sink::IndexSink;
 
-pub const CODE_EXTENSIONS: &[&str] = &[
-    "rs", "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx", "py", "astro", "svelte",
+pub const PARSER_EXTENSIONS: &[(&str, ParserKind)] = &[
+    ("rs", ParserKind::Rust),
+    ("ts", ParserKind::TypeScript),
+    ("mts", ParserKind::TypeScript),
+    ("cts", ParserKind::TypeScript),
+    ("tsx", ParserKind::Tsx),
+    ("js", ParserKind::JavaScript),
+    ("mjs", ParserKind::JavaScript),
+    ("cjs", ParserKind::JavaScript),
+    ("jsx", ParserKind::JavaScript),
+    ("py", ParserKind::Python),
 ];
 
 /// Supported AST-analyzed source parsers.
@@ -86,11 +95,19 @@ impl SyntaxKinds {
     }
 }
 
-/// Per-language strategy encapsulating Tree-sitter grammar, indexing, and lint semantics.
-pub trait Analyzer: Sync {
+/// Provides the Tree-sitter grammar shared by AST indexing and linting.
+pub trait SyntaxGrammar: Sync {
     fn grammar(&self) -> Language;
-    fn syntax(&self) -> &'static SyntaxKinds;
+}
+
+/// Extracts top-level symbols and imports for discovery commands.
+pub trait SymbolExtractor: SyntaxGrammar {
     fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>);
+}
+
+/// Language-specific AST taxonomy and predicate queries consumed by lint rules.
+pub trait LintLanguage: SyntaxGrammar {
+    fn syntax(&self) -> &'static SyntaxKinds;
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool;
 
     fn is_binding_identifier_node(&self, node: Node<'_>) -> bool {
@@ -160,7 +177,17 @@ pub trait Analyzer: Sync {
     }
 }
 
-pub fn analyzer_for(kind: ParserKind) -> &'static dyn Analyzer {
+pub fn extractor_for(kind: ParserKind) -> &'static dyn SymbolExtractor {
+    match kind {
+        ParserKind::Rust => &rust::RUST,
+        ParserKind::TypeScript => &ecmascript::TYPESCRIPT,
+        ParserKind::Tsx => &ecmascript::TSX,
+        ParserKind::JavaScript => &ecmascript::JAVASCRIPT,
+        ParserKind::Python => &python::PYTHON,
+    }
+}
+
+pub fn lint_language_for(kind: ParserKind) -> &'static dyn LintLanguage {
     match kind {
         ParserKind::Rust => &rust::RUST,
         ParserKind::TypeScript => &ecmascript::TYPESCRIPT,
@@ -182,14 +209,17 @@ pub fn parser_kind_from_name(name: &str) -> Option<ParserKind> {
 }
 
 pub fn kind_for_extension(extension: &str) -> Option<ParserKind> {
-    match extension {
-        "rs" => Some(ParserKind::Rust),
-        "ts" | "mts" | "cts" => Some(ParserKind::TypeScript),
-        "tsx" => Some(ParserKind::Tsx),
-        "js" | "mjs" | "cjs" | "jsx" => Some(ParserKind::JavaScript),
-        "py" => Some(ParserKind::Python),
-        _ => None,
-    }
+    PARSER_EXTENSIONS
+        .iter()
+        .find_map(|(known, kind)| (*known == extension).then_some(*kind))
+}
+
+pub fn code_extensions() -> Vec<&'static str> {
+    PARSER_EXTENSIONS
+        .iter()
+        .map(|(extension, _)| *extension)
+        .chain(embedded_scripts::MARKUP_EXTENSIONS.iter().copied())
+        .collect()
 }
 
 pub fn path_extension(path: &Path) -> String {
@@ -238,23 +268,8 @@ pub fn resolve_source_units_with_parser(
     resolve_source_units(path, source)
 }
 
-pub fn parse_source(analyzer: &dyn Analyzer, source: &str) -> Option<Tree> {
+pub fn parse_source(grammar: &dyn SyntaxGrammar, source: &str) -> Option<Tree> {
     let mut parser = Parser::new();
-    parser.set_language(&analyzer.grammar()).ok()?;
+    parser.set_language(&grammar.grammar()).ok()?;
     parser.parse(source, None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_code_extensions_in_sync_with_supported_parsers() {
-        for extension in CODE_EXTENSIONS {
-            assert!(
-                is_code_extension(extension),
-                "extension '{extension}' missing from parser routing"
-            );
-        }
-    }
 }

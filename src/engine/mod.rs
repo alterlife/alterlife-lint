@@ -10,17 +10,17 @@ use tree_sitter::Node;
 
 use crate::file_discovery::read_utf8_if_text;
 use crate::parsers::{
-    analyzer_for, is_comment_kind, parse_source, path_extension, resolve_source_units_with_parser,
-    Analyzer, SourceUnit,
+    is_comment_kind, lint_language_for, parse_source, path_extension,
+    resolve_source_units_with_parser, LintLanguage, SourceUnit,
 };
 
 pub use catalog::RuleCatalog;
 pub use registry::{RuleFrame, RuleRegistry};
 pub use rule::{FixedDiagnostic, Rule, RuleContext};
 pub use types::{
-    CustomRuleDef, Diagnostic, FileEvent, FilePlan, FilePolicy, FileTarget, LimitsConfig,
-    LintEvent, NamingConfig, NodeEvent, NodeSelector, Profile, RuleDescriptor, RuleOptions,
-    Severity, Subscriptions, TestScope, UnitEvent,
+    Diagnostic, FileEvent, FilePlan, FilePolicy, FileTarget, LimitsConfig, LintEvent, NamingConfig,
+    NodeEvent, NodeSelector, Profile, RuleDescriptor, RuleOptions, Severity, Subscriptions,
+    TestScope, UnitEvent,
 };
 
 pub struct LintReport {
@@ -64,7 +64,7 @@ fn lint_file(
     let file_frame = RuleFrame {
         path,
         plan: &plan,
-        analyzer: None,
+        language: None,
         in_tests: plan.in_tests,
     };
     registry.dispatch(
@@ -96,12 +96,24 @@ fn lint_source_unit(
     registry: &RuleRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let analyzer = analyzer_for(unit.kind);
-    let Some(tree) = parse_source(analyzer, &unit.code) else {
+    let language = lint_language_for(unit.kind);
+    let Some(tree) = parse_source(language, &unit.code) else {
         return;
     };
     let root = tree.root_node();
     let bytes = unit.code.as_bytes();
+    let unit_event = UnitEvent {
+        root,
+        bytes,
+        line_offset: unit.line_offset,
+    };
+    let unit_frame = RuleFrame {
+        path,
+        plan,
+        language: Some(language),
+        in_tests: plan.in_tests,
+    };
+    registry.dispatch(LintEvent::UnitEnter(unit_event), &unit_frame, diagnostics);
     let walk_env = WalkEnv {
         bytes,
         line_offset: unit.line_offset,
@@ -109,36 +121,22 @@ fn lint_source_unit(
         path,
         plan,
     };
-    walk_ast(root, analyzer, plan.in_tests, &walk_env, diagnostics);
-    let exit_frame = RuleFrame {
-        path,
-        plan,
-        analyzer: Some(analyzer),
-        in_tests: plan.in_tests,
-    };
-    registry.dispatch(
-        LintEvent::UnitExit(UnitEvent {
-            root,
-            bytes,
-            line_offset: unit.line_offset,
-        }),
-        &exit_frame,
-        diagnostics,
-    );
+    walk_ast(root, language, plan.in_tests, &walk_env, diagnostics);
+    registry.dispatch(LintEvent::UnitExit(unit_event), &unit_frame, diagnostics);
 }
 
 fn walk_ast(
     node: Node<'_>,
-    analyzer: &'static dyn Analyzer,
+    language: &'static dyn LintLanguage,
     parent_in_tests: bool,
     walk_env: &WalkEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let in_tests = parent_in_tests || analyzer.is_test_module(node, walk_env.bytes);
+    let in_tests = parent_in_tests || language.is_test_module(node, walk_env.bytes);
     let frame = RuleFrame {
         path: walk_env.path,
         plan: walk_env.plan,
-        analyzer: Some(analyzer),
+        language: Some(language),
         in_tests,
     };
     if is_comment_kind(node.kind()) {
@@ -154,23 +152,21 @@ fn walk_ast(
         );
         return;
     }
-    dispatch_non_comment(node, walk_env, &frame, diagnostics);
+    dispatch_non_comment(node, language, walk_env, &frame, diagnostics);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_ast(child, analyzer, in_tests, walk_env, diagnostics);
+        walk_ast(child, language, in_tests, walk_env, diagnostics);
     }
 }
 
 fn dispatch_non_comment(
     node: Node<'_>,
+    language: &'static dyn LintLanguage,
     walk_env: &WalkEnv<'_>,
     frame: &RuleFrame<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = frame.analyzer else {
-        return;
-    };
-    let syntax = analyzer.syntax();
+    let syntax = language.syntax();
     let emit_selector = |selector: NodeSelector, out: &mut Vec<Diagnostic>| {
         walk_env.registry.dispatch(
             LintEvent::NodeEnter(NodeEvent {
@@ -187,7 +183,7 @@ fn dispatch_non_comment(
     if syntax.is_function(node.kind()) {
         emit_selector(NodeSelector::Function, diagnostics);
     }
-    if analyzer.is_binding_identifier_node(node) {
+    if language.is_binding_identifier_node(node) {
         emit_selector(NodeSelector::BindingIdentifier, diagnostics);
     }
 }
@@ -228,6 +224,7 @@ mod tests {
         fn subscriptions(&self) -> Subscriptions {
             Subscriptions {
                 file: true,
+                unit_enter: true,
                 unit_exit: true,
                 ..Subscriptions::none()
             }
@@ -241,6 +238,7 @@ mod tests {
         ) {
             let label = match event {
                 LintEvent::File(_) => "file",
+                LintEvent::UnitEnter(_) => "unit_enter",
                 LintEvent::UnitExit(_) => "unit_exit",
                 LintEvent::NodeEnter(_) => return,
             };
@@ -249,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_injected_registry_and_policy_without_config_or_builtin_rules() {
+    fn runs_injected_registry_and_policy_in_event_order() {
         let work_dir = std::env::temp_dir().join("alterlife-lint-unit-engine-di");
         let _ = fs::remove_dir_all(&work_dir);
         fs::create_dir_all(&work_dir).unwrap();
@@ -277,7 +275,7 @@ mod tests {
             .iter()
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
-        assert_eq!(labels, vec!["file", "unit_exit"]);
+        assert_eq!(labels, vec!["file", "unit_enter", "unit_exit"]);
 
         let _ = fs::remove_dir_all(&work_dir);
     }

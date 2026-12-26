@@ -9,58 +9,34 @@ use crate::engine::{
     Diagnostic, LintEvent, NodeEvent, NodeSelector, Rule, RuleContext, RuleDescriptor, Severity,
     Subscriptions, TestScope,
 };
-use crate::parsers::Analyzer;
+use crate::parsers::LintLanguage;
 use crate::rules::bool_return::has_inferred_boolean_return;
 
+const fn naming_descriptor(
+    id: &'static str,
+    standard: Severity,
+    scope: TestScope,
+) -> RuleDescriptor {
+    RuleDescriptor::builtin(id, Severity::Error, standard, scope)
+}
+
 const FUNCTION_NAMING_DESCRIPTORS: &[RuleDescriptor] = &[
-    RuleDescriptor::builtin(
-        "naming/vague-function",
-        Severity::Error,
-        Severity::Warn,
-        TestScope::Skipped,
-    ),
-    RuleDescriptor::builtin(
+    naming_descriptor("naming/vague-function", Severity::Warn, TestScope::Skipped),
+    naming_descriptor(
         "naming/boolean-predicate",
-        Severity::Error,
         Severity::Warn,
         TestScope::Skipped,
     ),
-    RuleDescriptor::builtin(
-        "naming/ticket-test",
-        Severity::Error,
-        Severity::Warn,
-        TestScope::Only,
-    ),
+    naming_descriptor("naming/ticket-test", Severity::Warn, TestScope::Only),
 ];
 
 const BINDING_NAMING_DESCRIPTORS: &[RuleDescriptor] = &[
-    RuleDescriptor::builtin(
-        "naming/transition-id",
-        Severity::Error,
-        Severity::Error,
-        TestScope::Enforced,
-    ),
-    RuleDescriptor::builtin(
-        "naming/gof-pattern",
-        Severity::Error,
-        Severity::Error,
-        TestScope::Enforced,
-    ),
-    RuleDescriptor::builtin(
-        "naming/vague-id",
-        Severity::Error,
-        Severity::Warn,
-        TestScope::Enforced,
-    ),
-    RuleDescriptor::builtin(
-        "naming/abbreviated-id",
-        Severity::Error,
-        Severity::Warn,
-        TestScope::Enforced,
-    ),
-    RuleDescriptor::builtin(
+    naming_descriptor("naming/transition-id", Severity::Error, TestScope::Enforced),
+    naming_descriptor("naming/gof-pattern", Severity::Error, TestScope::Enforced),
+    naming_descriptor("naming/vague-id", Severity::Warn, TestScope::Enforced),
+    naming_descriptor("naming/abbreviated-id", Severity::Warn, TestScope::Enforced),
+    naming_descriptor(
         "naming/single-letter-id",
-        Severity::Error,
         Severity::Warn,
         TestScope::Enforced,
     ),
@@ -118,10 +94,10 @@ fn check_function_name(
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
+    let Some(language) = context.language else {
         return;
     };
-    let Some(name_node) = analyzer.resolve_function_name(node_event.node) else {
+    let Some(name_node) = language.resolve_function_name(node_event.node) else {
         return;
     };
     let Ok(name) = name_node.utf8_text(node_event.bytes) else {
@@ -138,7 +114,7 @@ fn check_function_name(
     }
     let line = name_node.start_position().row + 1 + node_event.line_offset;
     let column = name_node.start_position().column + 1;
-    if is_ticket_test_name(name) {
+    if context.is_active("naming/ticket-test") && is_ticket_test_name(name) {
         context.emit(
             line,
             column,
@@ -147,7 +123,7 @@ fn check_function_name(
             out,
         );
     }
-    if is_vague_function_name(name) {
+    if context.is_active("naming/vague-function") && is_vague_function_name(name) {
         context.emit(
             line,
             column,
@@ -156,16 +132,20 @@ fn check_function_name(
             out,
         );
     }
-    let is_bool = analyzer.has_boolean_return(node_event.node, node_event.bytes)
-        || has_inferred_boolean_return(node_event.node, analyzer, node_event.bytes);
-    if is_bool && !is_predicate_name(name) {
-        context.emit(
-            line,
-            column,
-            "naming/boolean-predicate",
-            format!("Boolean function '{name}' must read as a predicate (is/has/can/should/...)"),
-            out,
-        );
+    if context.is_active("naming/boolean-predicate") {
+        let is_bool = language.has_boolean_return(node_event.node, node_event.bytes)
+            || has_inferred_boolean_return(node_event.node, language, node_event.bytes);
+        if is_bool && !is_predicate_name(name) {
+            context.emit(
+                line,
+                column,
+                "naming/boolean-predicate",
+                format!(
+                    "Boolean function '{name}' must read as a predicate (is/has/can/should/...)"
+                ),
+                out,
+            );
+        }
     }
 }
 
@@ -196,12 +176,20 @@ fn is_predicate_name(name: &str) -> bool {
     })
 }
 
+struct BindingHit<'a> {
+    node: Node<'a>,
+    name: &'a str,
+    language: &'static dyn LintLanguage,
+    line: usize,
+    column: usize,
+}
+
 fn check_binding_identifier(
     node_event: NodeEvent<'_>,
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
+    let Some(language) = context.language else {
         return;
     };
     let Ok(name) = node_event.node.utf8_text(node_event.bytes) else {
@@ -213,16 +201,21 @@ fn check_binding_identifier(
         .allow_identifiers
         .iter()
         .any(|allowed| allowed == name)
-        || (context.in_tests && analyzer.allowed_test_identifiers().contains(&name))
+        || (context.in_tests && language.allowed_test_identifiers().contains(&name))
     {
         return;
     }
-    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
-    let column = node_event.node.start_position().column + 1;
+    let hit = BindingHit {
+        node: node_event.node,
+        name,
+        language,
+        line: node_event.node.start_position().row + 1 + node_event.line_offset,
+        column: node_event.node.start_position().column + 1,
+    };
     if is_transition_name(name) {
         context.emit(
-            line,
-            column,
+            hit.line,
+            hit.column,
             "naming/transition-id",
             format!("Identifier '{name}' contains a transition/patch marker"),
             out,
@@ -230,65 +223,65 @@ fn check_binding_identifier(
     }
     if is_banned_gof_suffix(name) {
         context.emit(
-            line,
-            column,
+            hit.line,
+            hit.column,
             "naming/gof-pattern",
             format!("Identifier '{name}' uses banned GoF pattern suffix"),
             out,
         );
     }
-    check_identifier_hygiene(node_event, name, context, out);
+    check_identifier_hygiene(&hit, context, out);
 }
 
 fn check_identifier_hygiene(
-    node_event: NodeEvent<'_>,
-    name: &str,
+    hit: &BindingHit<'_>,
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
-        return;
-    };
-    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
-    let column = node_event.node.start_position().column + 1;
-    if VAGUE_IDENTIFIERS.contains(&name) {
+    if VAGUE_IDENTIFIERS.contains(&hit.name) {
         context.emit(
-            line,
-            column,
+            hit.line,
+            hit.column,
             "naming/vague-id",
-            format!("Vague identifier name '{name}'"),
+            format!("Vague identifier name '{}'", hit.name),
             out,
         );
     }
-    if ABBREVIATED_IDENTIFIERS.contains(&name) {
+    if ABBREVIATED_IDENTIFIERS.contains(&hit.name) {
         context.emit(
-            line,
-            column,
+            hit.line,
+            hit.column,
             "naming/abbreviated-id",
-            format!("Abbreviated identifier '{name}' is unclear out of context; spell out the full word or allowlist a repo convention"),
+            format!(
+                "Abbreviated identifier '{}' is unclear out of context; spell out the full word or allowlist a repo convention",
+                hit.name
+            ),
             out,
         );
     }
-    if name.len() != 1 || ALLOWED_SINGLE_LETTER_IDS.contains(&name) {
+    if hit.name.len() != 1 || ALLOWED_SINGLE_LETTER_IDS.contains(&hit.name) {
         return;
     }
-    if LOOP_REVIEW_SINGLE_LETTER_IDS.contains(&name)
-        && is_loop_header_variable(node_event.node, analyzer)
+    if LOOP_REVIEW_SINGLE_LETTER_IDS.contains(&hit.name)
+        && is_loop_header_variable(hit.node, hit.language)
     {
         context.emit_review(
-            line,
-            column,
+            hit.line,
+            hit.column,
             "naming/single-letter-id",
-            format!("Loop variable '{name}' is short; confirm it is clear in context or spell out what it represents"),
+            format!(
+                "Loop variable '{}' is short; confirm it is clear in context or spell out what it represents",
+                hit.name
+            ),
             out,
         );
         return;
     }
     context.emit(
-        line,
-        column,
+        hit.line,
+        hit.column,
         "naming/single-letter-id",
-        format!("Single-letter identifier '{name}'"),
+        format!("Single-letter identifier '{}'", hit.name),
         out,
     );
 }
@@ -306,11 +299,11 @@ fn is_banned_gof_suffix(name: &str) -> bool {
         .any(|suffix| name.ends_with(suffix))
 }
 
-fn is_loop_header_variable(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
-    let syntax = analyzer.syntax();
+fn is_loop_header_variable(node: Node<'_>, language: &dyn LintLanguage) -> bool {
+    let syntax = language.syntax();
     let mut child = node;
     while let Some(parent) = child.parent() {
-        if let Some(binding_field) = analyzer.loop_header_field(parent.kind()) {
+        if let Some(binding_field) = language.loop_header_field(parent.kind()) {
             return parent
                 .child_by_field_name(binding_field)
                 .is_some_and(|header| header.id() == child.id());
@@ -375,22 +368,22 @@ mod tests {
     }
 
     fn run_binding_checks(
-        analyzer: &'static dyn Analyzer,
+        language: &'static dyn LintLanguage,
         path: &str,
         source: &str,
         in_tests: bool,
     ) -> Vec<Diagnostic> {
-        let tree = parse_source(analyzer, source).unwrap();
+        let tree = parse_source(language, source).unwrap();
         let catalog = test_catalog();
         let rules = catalog.default_rules(Profile::Strict);
         let options = RuleOptions::default();
         let context =
-            RuleContext::for_test(Path::new(path), Some(analyzer), &options, &rules, &catalog)
+            RuleContext::for_test(Path::new(path), Some(language), &options, &rules, &catalog)
                 .with_tests(in_tests);
         let mut out = Vec::new();
         let mut stack = vec![tree.root_node()];
         while let Some(node) = stack.pop() {
-            if analyzer.is_binding_identifier_node(node) {
+            if language.is_binding_identifier_node(node) {
                 BindingNamingRule.on_event(
                     LintEvent::NodeEnter(NodeEvent {
                         selector: NodeSelector::BindingIdentifier,
@@ -406,6 +399,53 @@ mod tests {
             stack.extend(node.children(&mut cursor));
         }
         out
+    }
+
+    fn run_function_checks(source: &str, in_tests: bool) -> Vec<String> {
+        let tree = parse_source(&RUST, source).unwrap();
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let options = RuleOptions::default();
+        let path = if in_tests {
+            Path::new("tests/case.rs")
+        } else {
+            Path::new("src/lib.rs")
+        };
+        let context = RuleContext::for_test(path, Some(&RUST), &options, &rules, &catalog)
+            .with_tests(in_tests);
+        let mut out = Vec::new();
+        let mut cursor = tree.root_node().walk();
+        for child in tree.root_node().children(&mut cursor) {
+            if child.kind() == "function_item" {
+                FunctionNamingRule.on_event(
+                    LintEvent::NodeEnter(NodeEvent {
+                        selector: NodeSelector::Function,
+                        node: child,
+                        bytes: source.as_bytes(),
+                        line_offset: 0,
+                    }),
+                    &context,
+                    &mut out,
+                );
+            }
+        }
+        out.into_iter().map(|diagnostic| diagnostic.rule).collect()
+    }
+
+    #[test]
+    fn gates_function_naming_rules_by_test_scope() {
+        let source = "\
+fn process_issue_42(value: i32) -> bool {
+    value > 0
+}
+";
+        let prod_rules = run_function_checks(source, false);
+        assert_eq!(
+            prod_rules,
+            vec!["naming/vague-function", "naming/boolean-predicate"]
+        );
+        let test_rules = run_function_checks(source, true);
+        assert_eq!(test_rules, vec!["naming/ticket-test"]);
     }
 
     #[test]

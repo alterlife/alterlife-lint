@@ -10,39 +10,25 @@ use globset::GlobSet;
 use serde::Deserialize;
 
 use crate::engine::{
-    CustomRuleDef, FilePlan, FilePolicy, LimitsConfig, NamingConfig, Profile, RuleCatalog,
-    RuleOptions, Severity,
+    FilePlan, FilePolicy, LimitsConfig, NamingConfig, Profile, RuleCatalog, RuleOptions, Severity,
 };
 use crate::file_discovery::{compile_glob_set, normalize_match_key};
 use crate::parsers::{parser_kind_from_name, ParserKind};
 
 use code_presets::{default_preset_blocks, is_default_text_extension};
-use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig};
+use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig, RawNamingConfig};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawCustomRuleSpec {
-    id: String,
+pub struct CustomRuleConfig {
+    pub id: String,
     #[serde(rename = "match")]
-    match_kind: String,
-    severity: Severity,
-    message: String,
+    pub match_kind: String,
+    pub severity: Severity,
+    pub message: String,
     #[serde(default)]
-    files: Vec<String>,
-    pattern: String,
-}
-
-impl From<RawCustomRuleSpec> for CustomRuleDef {
-    fn from(spec: RawCustomRuleSpec) -> Self {
-        Self {
-            id: spec.id,
-            match_kind: spec.match_kind,
-            severity: spec.severity,
-            message: spec.message,
-            files: spec.files,
-            pattern: spec.pattern,
-        }
-    }
+    pub files: Vec<String>,
+    pub pattern: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -78,7 +64,6 @@ pub struct LintConfig {
     naming: NamingConfig,
     preset_blocks: Vec<CompiledConfigBlock>,
     user_config_blocks: Vec<CompiledConfigBlock>,
-    custom_rules: Vec<CustomRuleDef>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,11 +74,11 @@ struct RawConfig {
     ignores: Option<Vec<String>>,
     rules: Option<HashMap<String, Severity>>,
     limits: Option<PartialLimitsConfig>,
-    naming: Option<NamingConfig>,
+    naming: Option<RawNamingConfig>,
     #[serde(default)]
     config: Vec<ConfigBlockSpec>,
     #[serde(default)]
-    custom_rules: Vec<RawCustomRuleSpec>,
+    custom_rules: Vec<CustomRuleConfig>,
 }
 
 impl LintConfig {
@@ -111,7 +96,6 @@ impl LintConfig {
             },
             preset_blocks: compile_default_blocks(catalog)?,
             user_config_blocks: Vec::new(),
-            custom_rules: Vec::new(),
         })
     }
 
@@ -120,13 +104,14 @@ impl LintConfig {
         cli_profile: Option<Profile>,
         roots: &[PathBuf],
         catalog: &RuleCatalog,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, Vec<CustomRuleConfig>)> {
         let candidate = match explicit_path {
             Some(path) => Some(path.to_path_buf()),
             None => find_config_near(roots),
         };
         let mut config = Self::try_default(catalog)?;
         let mut explicit_rules = HashMap::new();
+        let mut custom_rules = Vec::new();
         if let Some(path) = candidate {
             let (ignores, custom_specs, root_base_dir) = {
                 let mut loader = ConfigLoader::new(&mut config, catalog);
@@ -136,17 +121,13 @@ impl LintConfig {
             };
             config.base_dir = root_base_dir;
             config.excludes = compile_glob_set(&ignores)?;
-            config.custom_rules = custom_specs.into_iter().map(CustomRuleDef::from).collect();
+            custom_rules = custom_specs;
         }
         if let Some(profile) = cli_profile {
             apply_profile_defaults(&mut config, catalog, profile, &explicit_rules);
         }
         config.explicit_rule_ids = explicit_rules.into_keys().collect();
-        Ok(config)
-    }
-
-    pub fn take_custom_rules(&mut self) -> Vec<CustomRuleDef> {
-        std::mem::take(&mut self.custom_rules)
+        Ok((config, custom_rules))
     }
 }
 
@@ -266,7 +247,7 @@ struct ConfigLoader<'a> {
     catalog: &'a RuleCatalog,
     explicit_rules: HashMap<String, Severity>,
     ignores: Vec<String>,
-    custom_specs: Vec<RawCustomRuleSpec>,
+    custom_specs: Vec<CustomRuleConfig>,
     active_stack: HashSet<PathBuf>,
     loaded_files: HashSet<PathBuf>,
     root_base_dir: Option<PathBuf>,

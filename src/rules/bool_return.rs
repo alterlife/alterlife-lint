@@ -1,10 +1,10 @@
 use tree_sitter::Node;
 
-use crate::parsers::{is_comment_kind, Analyzer, SyntaxKinds};
+use crate::parsers::{is_comment_kind, LintLanguage, SyntaxKinds};
 
 pub(super) fn has_inferred_boolean_return(
     fn_node: Node<'_>,
-    analyzer: &dyn Analyzer,
+    language: &dyn LintLanguage,
     bytes: &[u8],
 ) -> bool {
     let Some(body) = fn_node.child_by_field_name("body").filter(|_| {
@@ -12,7 +12,7 @@ pub(super) fn has_inferred_boolean_return(
     }) else {
         return false;
     };
-    let syntax = analyzer.syntax();
+    let syntax = language.syntax();
     if fn_node.kind() == "arrow_function" && !syntax.is_block(body.kind()) {
         return is_boolean_expr(body, bytes);
     }

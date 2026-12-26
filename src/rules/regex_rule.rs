@@ -4,16 +4,25 @@ use globset::GlobSet;
 use regex::Regex;
 
 use crate::engine::{
-    CustomRuleDef, Diagnostic, FileTarget, FixedDiagnostic, LintEvent, Rule, RuleContext,
-    RuleDescriptor, Severity, Subscriptions,
+    Diagnostic, FileTarget, FixedDiagnostic, LintEvent, Rule, RuleContext, RuleDescriptor,
+    Severity, Subscriptions,
 };
 use crate::file_discovery::compile_glob_set;
+
+#[derive(Debug, Clone)]
+pub struct RegexRuleSpec {
+    pub id: String,
+    pub match_kind: String,
+    pub severity: Severity,
+    pub message: String,
+    pub files: Vec<String>,
+    pub pattern: String,
+}
 
 pub struct RegexFileRule {
     id: String,
     severity: Severity,
     message: String,
-    descriptor: [RuleDescriptor; 1],
     files: Option<GlobSet>,
     pattern: Regex,
 }
@@ -47,7 +56,7 @@ impl RegexFileRule {
 
 impl Rule for RegexFileRule {
     fn descriptors(&self) -> &[RuleDescriptor] {
-        &self.descriptor
+        &[]
     }
 
     fn subscriptions(&self) -> Subscriptions {
@@ -84,44 +93,142 @@ impl Rule for RegexFileRule {
     }
 }
 
-pub fn compile_custom_rules(defs: Vec<CustomRuleDef>) -> io::Result<Vec<Box<dyn Rule>>> {
-    let mut compiled: Vec<Box<dyn Rule>> = Vec::with_capacity(defs.len());
-    for def in defs {
-        if def.match_kind != "file" {
+pub fn compile_custom_rules(specs: Vec<RegexRuleSpec>) -> io::Result<Vec<Box<dyn Rule>>> {
+    let mut compiled: Vec<Box<dyn Rule>> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        if spec.match_kind != "file" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
                     "Unsupported custom rule match '{}' for '{}'; expected 'file'",
-                    def.match_kind, def.id
+                    spec.match_kind, spec.id
                 ),
             ));
         }
-        if def.id.trim().is_empty() {
+        if spec.id.trim().is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Custom rule id must not be empty",
             ));
         }
-        let files = if def.files.is_empty() {
+        let files = if spec.files.is_empty() {
             None
         } else {
-            Some(compile_glob_set(&def.files)?)
+            Some(compile_glob_set(&spec.files)?)
         };
-        let pattern = Regex::new(&def.pattern).map_err(|error| {
+        let pattern = Regex::new(&spec.pattern).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Invalid regex pattern in custom rule '{}': {error}", def.id),
+                format!(
+                    "Invalid regex pattern in custom rule '{}': {error}",
+                    spec.id
+                ),
             )
         })?;
-        let descriptor = [RuleDescriptor::custom(def.id.clone(), def.severity)];
         compiled.push(Box::new(RegexFileRule {
-            id: def.id,
-            severity: def.severity,
-            message: def.message,
-            descriptor,
+            id: spec.id,
+            severity: spec.severity,
+            message: spec.message,
             files,
             pattern,
         }));
     }
     Ok(compiled)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use crate::engine::{FileEvent, RuleCatalog, RuleOptions};
+
+    use super::*;
+
+    fn base_spec() -> RegexRuleSpec {
+        RegexRuleSpec {
+            id: "custom/tag".to_string(),
+            match_kind: "file".to_string(),
+            severity: Severity::Warn,
+            message: "remove marker".to_string(),
+            files: vec!["**/*.md".to_string()],
+            pattern: r"START[\s\S]*?END".to_string(),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_match_kind_empty_id_glob_and_regex() {
+        let bad_match = RegexRuleSpec {
+            match_kind: "ast_query".to_string(),
+            ..base_spec()
+        };
+        assert!(compile_custom_rules(vec![bad_match]).is_err());
+
+        let empty_id = RegexRuleSpec {
+            id: "   ".to_string(),
+            ..base_spec()
+        };
+        assert!(compile_custom_rules(vec![empty_id]).is_err());
+
+        let bad_glob = RegexRuleSpec {
+            files: vec!["[unclosed".to_string()],
+            ..base_spec()
+        };
+        assert!(compile_custom_rules(vec![bad_glob]).is_err());
+
+        let bad_regex = RegexRuleSpec {
+            pattern: "(".to_string(),
+            ..base_spec()
+        };
+        assert!(compile_custom_rules(vec![bad_regex]).is_err());
+    }
+
+    #[test]
+    fn filters_by_glob_and_off_and_reports_multiline_positions() {
+        let rules = compile_custom_rules(vec![base_spec()]).unwrap();
+        let rule = &rules[0];
+        assert!(rule.matches_target(&FileTarget {
+            match_key: "docs/note.md",
+            builtin_enabled: false,
+        }));
+        assert!(!rule.matches_target(&FileTarget {
+            match_key: "src/main.rs",
+            builtin_enabled: true,
+        }));
+
+        let catalog = RuleCatalog::default();
+        let options = RuleOptions::default();
+        let rule_map = HashMap::new();
+        let context = RuleContext::for_test(
+            Path::new("docs/note.md"),
+            None,
+            &options,
+            &rule_map,
+            &catalog,
+        );
+        let mut out = Vec::new();
+        rule.on_event(
+            LintEvent::File(FileEvent {
+                content: "header\n  START\nbody END\n",
+            }),
+            &context,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].line, 2);
+        assert_eq!(out[0].column, 3);
+        assert_eq!(out[0].rule, "custom/tag");
+        assert_eq!(out[0].severity, Severity::Warn);
+
+        let off_rules = compile_custom_rules(vec![RegexRuleSpec {
+            severity: Severity::Off,
+            ..base_spec()
+        }])
+        .unwrap();
+        assert!(!off_rules[0].matches_target(&FileTarget {
+            match_key: "docs/note.md",
+            builtin_enabled: false,
+        }));
+        assert!(!off_rules[0].is_enabled(&context));
+    }
 }

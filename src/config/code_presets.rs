@@ -1,5 +1,5 @@
 use crate::engine::Severity;
-use crate::parsers::{is_code_extension, CODE_EXTENSIONS};
+use crate::parsers::{code_extensions, is_code_extension};
 
 const TEST_FILE_GLOBS: &[&str] = &[
     "**/tests/**",
@@ -34,8 +34,8 @@ fn owned_globs(patterns: &[&str]) -> Vec<String> {
 }
 
 fn code_file_globs() -> Vec<String> {
-    CODE_EXTENSIONS
-        .iter()
+    code_extensions()
+        .into_iter()
         .map(|extension| format!("**/*.{extension}"))
         .collect()
 }

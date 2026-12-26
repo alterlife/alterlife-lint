@@ -5,7 +5,7 @@ use tree_sitter::Node;
 use crate::engine::{
     Diagnostic, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions, TestScope,
 };
-use crate::parsers::Analyzer;
+use crate::parsers::LintLanguage;
 use crate::rules::ref_scan::visit_ref_idents;
 
 const UNUSED_PRIVATE_FN_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
@@ -42,15 +42,15 @@ fn check_unused_private_fns(
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
+    let Some(language) = context.language else {
         return;
     };
-    let priv_fns = analyzer.collect_private_functions(unit_event.root, unit_event.bytes);
+    let priv_fns = language.collect_private_functions(unit_event.root, unit_event.bytes);
     if priv_fns.is_empty() {
         return;
     }
     let mut references = HashSet::new();
-    collect_value_refs(unit_event.root, analyzer, unit_event.bytes, &mut references);
+    collect_value_refs(unit_event.root, language, unit_event.bytes, &mut references);
     for fn_site in &priv_fns {
         if !references.contains(&fn_site.name) {
             context.emit(
@@ -66,16 +66,16 @@ fn check_unused_private_fns(
 
 fn collect_value_refs(
     node: Node<'_>,
-    analyzer: &dyn Analyzer,
+    language: &dyn LintLanguage,
     bytes: &[u8],
     references: &mut HashSet<String>,
 ) {
-    visit_ref_idents(node, analyzer, bytes, |name| {
+    visit_ref_idents(node, language, bytes, |name| {
         references.insert(name.to_string());
     });
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_value_refs(child, analyzer, bytes, references);
+        collect_value_refs(child, language, bytes, references);
     }
 }
 
@@ -92,17 +92,17 @@ mod tests {
     use super::*;
 
     fn collect_unused_private_fn_messages(
-        analyzer: &'static dyn Analyzer,
+        language: &'static dyn LintLanguage,
         path: &str,
         source: &str,
     ) -> Vec<String> {
-        let tree = parse_source(analyzer, source).unwrap();
+        let tree = parse_source(language, source).unwrap();
         let builtin: Vec<Box<dyn Rule>> = vec![Box::new(UnusedPrivateFnRule)];
         let catalog = RuleCatalog::from_rules(&builtin);
         let rules = catalog.default_rules(Profile::Strict);
         let options = RuleOptions::default();
         let context =
-            RuleContext::for_test(Path::new(path), Some(analyzer), &options, &rules, &catalog);
+            RuleContext::for_test(Path::new(path), Some(language), &options, &rules, &catalog);
         let mut out = Vec::new();
         UnusedPrivateFnRule.on_event(
             LintEvent::UnitExit(UnitEvent {

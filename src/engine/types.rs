@@ -7,7 +7,7 @@ use tree_sitter::Node;
 
 use crate::parsers::ParserKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
     Strict,
@@ -44,8 +44,7 @@ pub struct Diagnostic {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct LimitsConfig {
     pub max_file_lines: usize,
     pub max_function_lines: usize,
@@ -70,8 +69,7 @@ impl Default for LimitsConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default)]
 pub struct NamingConfig {
     pub allow_identifiers: Vec<String>,
     pub allow_functions: Vec<String>,
@@ -117,31 +115,12 @@ impl RuleDescriptor {
         }
     }
 
-    pub fn custom(id: String, severity: Severity) -> Self {
-        Self {
-            id: Cow::Owned(id),
-            default_strict: severity,
-            default_standard: severity,
-            test_scope: TestScope::Enforced,
-        }
-    }
-
     pub fn default_severity(&self, profile: Profile) -> Severity {
         match profile {
             Profile::Strict => self.default_strict,
             Profile::Standard => self.default_standard,
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct CustomRuleDef {
-    pub id: String,
-    pub match_kind: String,
-    pub severity: Severity,
-    pub message: String,
-    pub files: Vec<String>,
-    pub pattern: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -192,6 +171,7 @@ pub enum NodeSelector {
 #[derive(Debug, Clone, Copy)]
 pub struct Subscriptions {
     pub file: bool,
+    pub unit_enter: bool,
     pub unit_exit: bool,
     pub node_enter: &'static [NodeSelector],
 }
@@ -200,6 +180,7 @@ impl Subscriptions {
     pub const fn none() -> Self {
         Self {
             file: false,
+            unit_enter: false,
             unit_exit: false,
             node_enter: &[],
         }
@@ -229,6 +210,7 @@ pub struct NodeEvent<'a> {
 #[derive(Debug, Clone, Copy)]
 pub enum LintEvent<'a> {
     File(FileEvent<'a>),
+    UnitEnter(UnitEvent<'a>),
     UnitExit(UnitEvent<'a>),
     NodeEnter(NodeEvent<'a>),
 }

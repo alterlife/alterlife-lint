@@ -6,7 +6,7 @@ use tree_sitter::{Language, Node};
 
 use super::symbol_sink::IndexSink;
 
-use super::{Analyzer, BindingSite, SyntaxKinds};
+use super::{BindingSite, LintLanguage, SymbolExtractor, SyntaxGrammar, SyntaxKinds};
 
 /// Supported ECMAScript/TypeScript dialects handled by `ScriptAnalyzer`.
 #[derive(Clone, Copy)]
@@ -16,7 +16,7 @@ pub enum ScriptDialect {
     JavaScript,
 }
 
-/// TypeScript / TSX / JavaScript analyzer exposing the `Analyzer` interface and syntax taxonomy.
+/// TypeScript / TSX / JavaScript parser implementing grammar, extraction, and lint-query traits.
 pub struct ScriptAnalyzer {
     pub dialect: ScriptDialect,
 }
@@ -74,7 +74,7 @@ const SCRIPT_SYNTAX: SyntaxKinds = SyntaxKinds {
     logical_operator_tokens: &["&&", "||", "??"],
 };
 
-impl Analyzer for ScriptAnalyzer {
+impl SyntaxGrammar for ScriptAnalyzer {
     fn grammar(&self) -> Language {
         match self.dialect {
             ScriptDialect::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -82,13 +82,17 @@ impl Analyzer for ScriptAnalyzer {
             ScriptDialect::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
         }
     }
+}
 
-    fn syntax(&self) -> &'static SyntaxKinds {
-        &SCRIPT_SYNTAX
-    }
-
+impl SymbolExtractor for ScriptAnalyzer {
     fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>) {
         symbol_extract::extract_ast(root, sink);
+    }
+}
+
+impl LintLanguage for ScriptAnalyzer {
+    fn syntax(&self) -> &'static SyntaxKinds {
+        &SCRIPT_SYNTAX
     }
 
     fn resolve_function_name<'a>(&self, node: Node<'a>) -> Option<Node<'a>> {

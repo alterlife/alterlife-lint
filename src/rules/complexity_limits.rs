@@ -5,7 +5,7 @@ use crate::engine::{
     Diagnostic, LintEvent, NodeEvent, NodeSelector, Rule, RuleContext, RuleDescriptor, Severity,
     Subscriptions, TestScope,
 };
-use crate::parsers::{Analyzer, SyntaxKinds};
+use crate::parsers::{LintLanguage, SyntaxKinds};
 
 const FUNCTION_LIMIT_DESCRIPTORS: &[RuleDescriptor] = &[
     RuleDescriptor::builtin(
@@ -70,29 +70,43 @@ impl Rule for FunctionLimitsRule {
     }
 }
 
+struct FunctionFrame<'a> {
+    node: Node<'a>,
+    body: Node<'a>,
+    bytes: &'a [u8],
+    language: &'static dyn LintLanguage,
+    line: usize,
+    column: usize,
+}
+
 /// Measures function body lines, statements, cyclomatic and cognitive complexity, nesting, and parameters.
 fn check_function_limits(
     node_event: NodeEvent<'_>,
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
+    let Some(language) = context.language else {
         return;
     };
-    let syntax = analyzer.syntax();
-    let body_node = node_event
-        .node
-        .child_by_field_name("body")
-        .unwrap_or(node_event.node);
+    let syntax = language.syntax();
+    let frame = FunctionFrame {
+        node: node_event.node,
+        body: node_event
+            .node
+            .child_by_field_name("body")
+            .unwrap_or(node_event.node),
+        bytes: node_event.bytes,
+        language,
+        line: node_event.node.start_position().row + 1 + node_event.line_offset,
+        column: node_event.node.start_position().column + 1,
+    };
     let limits = &context.options.limits;
-    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
-    let column = node_event.node.start_position().column + 1;
 
-    let active_lines = count_active_lines(body_node, analyzer, node_event.bytes);
+    let active_lines = count_active_lines(frame.body, language, frame.bytes);
     if active_lines > limits.max_function_lines {
         context.emit(
-            line,
-            column,
+            frame.line,
+            frame.column,
             "complexity/max-function-lines",
             format!(
                 "Function body has {active_lines} lines (max {})",
@@ -101,11 +115,11 @@ fn check_function_limits(
             out,
         );
     }
-    let statement_count = count_statements(body_node, syntax);
+    let statement_count = count_statements(frame.body, syntax);
     if statement_count > limits.max_statements {
         context.emit(
-            line,
-            column,
+            frame.line,
+            frame.column,
             "complexity/max-statements",
             format!(
                 "Function has {statement_count} statements (max {})",
@@ -114,11 +128,11 @@ fn check_function_limits(
             out,
         );
     }
-    let complexity = 1 + count_branches(body_node, syntax, node_event.bytes);
+    let complexity = 1 + count_branches(frame.body, syntax, frame.bytes);
     if complexity > limits.max_complexity {
         context.emit(
-            line,
-            column,
+            frame.line,
+            frame.column,
             "complexity/max-cyclomatic",
             format!(
                 "Cyclomatic complexity is {complexity} (max {})",
@@ -127,11 +141,11 @@ fn check_function_limits(
             out,
         );
     }
-    let cognitive = compute_cognitive_complexity(body_node, syntax, node_event.bytes);
+    let cognitive = compute_cognitive_complexity(frame.body, syntax, frame.bytes);
     if cognitive > limits.max_cognitive_complexity {
         context.emit(
-            line,
-            column,
+            frame.line,
+            frame.column,
             "complexity/max-cognitive",
             format!(
                 "Cognitive complexity is {cognitive} (max {})",
@@ -140,30 +154,20 @@ fn check_function_limits(
             out,
         );
     }
-    check_nesting_and_params(node_event, context, out);
+    check_nesting_and_params(&frame, context, out);
 }
 
 fn check_nesting_and_params(
-    node_event: NodeEvent<'_>,
+    frame: &FunctionFrame<'_>,
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
-        return;
-    };
-    let syntax = analyzer.syntax();
-    let body_node = node_event
-        .node
-        .child_by_field_name("body")
-        .unwrap_or(node_event.node);
     let limits = &context.options.limits;
-    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
-    let column = node_event.node.start_position().column + 1;
-    let nesting = max_control_nesting(body_node, syntax, 0);
+    let nesting = max_control_nesting(frame.body, frame.language.syntax(), 0);
     if nesting > limits.max_nesting {
         context.emit(
-            line,
-            column,
+            frame.line,
+            frame.column,
             "complexity/max-nesting",
             format!(
                 "Control flow nesting depth is {nesting} (max {})",
@@ -172,11 +176,11 @@ fn check_nesting_and_params(
             out,
         );
     }
-    let params = count_params(node_event.node, analyzer, node_event.bytes);
+    let params = count_params(frame.node, frame.language, frame.bytes);
     if params > limits.max_params {
         context.emit(
-            line,
-            column,
+            frame.line,
+            frame.column,
             "complexity/max-params",
             format!(
                 "Function has {params} parameters (max {})",
@@ -187,14 +191,14 @@ fn check_nesting_and_params(
     }
 }
 
-fn count_active_lines(node: Node<'_>, analyzer: &dyn Analyzer, bytes: &[u8]) -> usize {
+fn count_active_lines(node: Node<'_>, language: &dyn LintLanguage, bytes: &[u8]) -> usize {
     let Ok(text) = node.utf8_text(bytes) else {
         return 0;
     };
     text.lines()
         .filter(|line| {
             let trimmed = line.trim();
-            !trimmed.is_empty() && !analyzer.is_line_comment(trimmed)
+            !trimmed.is_empty() && !language.is_line_comment(trimmed)
         })
         .count()
 }
@@ -253,7 +257,7 @@ fn max_control_nesting(node: Node<'_>, syntax: &SyntaxKinds, depth: usize) -> us
     max_seen
 }
 
-fn count_params(node: Node<'_>, analyzer: &dyn Analyzer, bytes: &[u8]) -> usize {
+fn count_params(node: Node<'_>, language: &dyn LintLanguage, bytes: &[u8]) -> usize {
     if node.child_by_field_name("parameter").is_some()
         && node.child_by_field_name("parameters").is_none()
     {
@@ -265,7 +269,7 @@ fn count_params(node: Node<'_>, analyzer: &dyn Analyzer, bytes: &[u8]) -> usize 
     let mut count = 0;
     let mut cursor = params.walk();
     for child in params.named_children(&mut cursor) {
-        if !analyzer.is_self_param(child, bytes) {
+        if !language.is_self_param(child, bytes) {
             count += 1;
         }
     }
@@ -277,22 +281,22 @@ mod tests {
     use std::path::Path;
 
     use crate::engine::{Profile, RuleCatalog, RuleOptions};
+    use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;
     use crate::parsers::rust::RUST;
-    use crate::parsers::{parse_source, Analyzer};
 
     use super::*;
 
-    fn analyze_first_fn(analyzer: &'static dyn Analyzer, source: &str) -> Vec<String> {
-        let tree = parse_source(analyzer, source).unwrap();
-        let fn_node = find_first_fn(tree.root_node(), analyzer.syntax()).unwrap();
+    fn analyze_first_fn(language: &'static dyn LintLanguage, source: &str) -> Vec<String> {
+        let tree = parse_source(language, source).unwrap();
+        let fn_node = find_first_fn(tree.root_node(), language.syntax()).unwrap();
         let builtin: Vec<Box<dyn Rule>> = vec![Box::new(FunctionLimitsRule)];
         let catalog = RuleCatalog::from_rules(&builtin);
         let rules = catalog.default_rules(Profile::Strict);
         let options = RuleOptions::default();
         let context = RuleContext::for_test(
             Path::new("demo.rs"),
-            Some(analyzer),
+            Some(language),
             &options,
             &rules,
             &catalog,

@@ -3,9 +3,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::config::LintConfig;
+use crate::config::{CustomRuleConfig, LintConfig};
 use crate::engine::{LintReport, Profile, RuleCatalog, RuleRegistry};
 use crate::file_discovery::collect_target_files;
+use crate::rules::regex_rule::{compile_custom_rules, RegexRuleSpec};
 
 mod config;
 mod discover;
@@ -127,11 +128,23 @@ fn execute_lint(
 ) -> std::io::Result<LintReport> {
     let builtin_rules = rules::builtin_rules();
     let catalog = RuleCatalog::from_rules(&builtin_rules);
-    let mut config = LintConfig::load(config_path, profile, paths, &catalog)?;
+    let (config, custom_configs) = LintConfig::load(config_path, profile, paths, &catalog)?;
+    let custom_specs = custom_configs.into_iter().map(to_regex_rule_spec).collect();
+    let custom_rules = compile_custom_rules(custom_specs)?;
     let files = collect_target_files(paths, &config.excludes, config.base_dir.as_deref())?;
-    let custom_rules = rules::regex_rule::compile_custom_rules(config.take_custom_rules())?;
     let registry = RuleRegistry::new(catalog, builtin_rules, custom_rules);
     engine::run_lint(&files, &registry, &config)
+}
+
+fn to_regex_rule_spec(config: CustomRuleConfig) -> RegexRuleSpec {
+    RegexRuleSpec {
+        id: config.id,
+        match_kind: config.match_kind,
+        severity: config.severity,
+        message: config.message,
+        files: config.files,
+        pattern: config.pattern,
+    }
 }
 
 fn print_lint_report(format: LintFormat, report: &LintReport) -> ExitCode {

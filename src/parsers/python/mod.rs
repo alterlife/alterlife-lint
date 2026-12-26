@@ -6,9 +6,9 @@ use tree_sitter::{Language, Node};
 
 use super::symbol_sink::IndexSink;
 
-use super::{Analyzer, BindingSite, SyntaxKinds};
+use super::{BindingSite, LintLanguage, SymbolExtractor, SyntaxGrammar, SyntaxKinds};
 
-/// Python language analyzer exposing the `Analyzer` interface and syntax taxonomy.
+/// Python language parser implementing grammar, extraction, and lint-query traits.
 pub struct Python;
 
 pub static PYTHON: Python = Python;
@@ -43,17 +43,21 @@ const PYTHON_SYNTAX: SyntaxKinds = SyntaxKinds {
     logical_operator_tokens: &[],
 };
 
-impl Analyzer for Python {
+impl SyntaxGrammar for Python {
     fn grammar(&self) -> Language {
         tree_sitter_python::LANGUAGE.into()
     }
+}
 
-    fn syntax(&self) -> &'static SyntaxKinds {
-        &PYTHON_SYNTAX
-    }
-
+impl SymbolExtractor for Python {
     fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>) {
         symbol_extract::extract_ast(root, sink);
+    }
+}
+
+impl LintLanguage for Python {
+    fn syntax(&self) -> &'static SyntaxKinds {
+        &PYTHON_SYNTAX
     }
 
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool {

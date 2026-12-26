@@ -1,14 +1,13 @@
-use serde::Serialize;
 use tree_sitter::Node;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportEntry {
     pub module: String,
     pub symbol: Option<String>,
     pub line: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolEntry {
     pub name: String,
     pub kind: String,
