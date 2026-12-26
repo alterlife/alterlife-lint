@@ -15,6 +15,8 @@ use source_lines::{
 };
 
 pub const MARKDOWN_EXTENSIONS: &[&str] = &["md"];
+pub const DEFAULT_LINE_REFS_SKIP_EXTENSIONS: &[&str] =
+    &[".png", ".jpg", ".jpeg", ".svg", ".gif", ".lock"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontmatterBlock {

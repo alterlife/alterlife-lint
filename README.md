@@ -6,6 +6,7 @@
 - **`index`**: parses supported source files with Tree-sitter and prints top-level symbols and imports as JSON.
 - **`find-importers`**: resolves imports across a workspace and prints files that import one or more target files as JSON.
 - **`find-symbols`**: looks up exact symbol definitions across a workspace and prints matching locations as JSON.
+- **`check-citations`**: extracts Markdown `path:line[-end]` and `#L` line references and reports existence and line-bounds status as JSON.
 
 See [docs/rules.md](docs/rules.md) for the rule list and defaults.
 
@@ -134,6 +135,30 @@ alterlife-lint find-symbols --root . --name verifyToken --name createRouter
 ```
 
 Prints `[]` with exit code `0` when no symbols match. Exits `2` for a missing or non-directory `--root`, or an empty/whitespace `--name`. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), and reuses the same Tree-sitter symbol extractors as `index` (top-level declarations in JS/TS/Astro/Svelte and Python; top-level, `impl`, nested items, and `#[cfg(test)]` modules in Rust).
+
+### `check-citations`
+
+Extracts `path:line`, `path:start-end`, and `[label](path#Lstart[-Lend])` references from Markdown prose, inline code, and links (skipping frontmatter, code blocks, and URLs), then checks whether each target resolves to a tracked regular file under `--root` (`exists`) and whether its UTF-8 contents cover the cited line or range (`in_bounds`).
+
+```sh
+alterlife-lint check-citations --root . docs/ README.md
+```
+
+```json
+[
+  {
+    "doc": "docs/guide.md",
+    "line": 12,
+    "target": "src/main.rs",
+    "start_line": 63,
+    "end_line": 92,
+    "exists": true,
+    "in_bounds": true
+  }
+]
+```
+
+Prints JSON and exits `0` even when citations are missing (`exists: false`) or out of bounds / unreadable (`in_bounds: false`), or when no citations are found (`[]`). Use `lint` with `markdown/valid-line-refs = "error"` as a blocking CI gate. Exits `2` for a missing or non-directory `--root`, or a missing input path. Relative input paths resolve under `--root` first and fall back to the current working directory (so external Markdown files can be checked against `--root`), non-`.md` files and default non-text target extensions (`.png`, `.jpg`, `.jpeg`, `.svg`, `.gif`, `.lock`) are skipped, `.gitignore` and default ignored directories apply (not `alterlife-lint.toml` `ignores`), and duplicate Markdown inputs are deduplicated by canonical path.
 
 ## CI (GitHub Actions)
 

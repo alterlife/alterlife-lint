@@ -21,6 +21,28 @@ fn run_find_importers_json(root: &Path, targets: &[&str]) -> Vec<serde_json::Val
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn run_check_citations_json(
+    root: &Path,
+    paths: &[&Path],
+    cwd: Option<&Path>,
+) -> Vec<serde_json::Value> {
+    let mut command = Command::new(bin_path());
+    command.args(["check-citations", "--root"]).arg(root);
+    for path in paths {
+        command.arg(path);
+    }
+    if let Some(working_directory) = cwd {
+        command.current_dir(working_directory);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
 fn run_find_symbols_json(root: &Path, names: &[&str]) -> Vec<serde_json::Value> {
     let mut command = Command::new(bin_path());
     command.args(["find-symbols", "--root"]).arg(root);
@@ -292,6 +314,189 @@ fn returns_exit_code_two_for_invalid_find_symbols_arguments() {
         .output()
         .unwrap();
     assert_eq!(blank_name.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+fn write_citation_schema_fixture(work_dir: &Path, secret: &Path) {
+    fs::create_dir_all(work_dir.join(".git")).unwrap();
+    fs::create_dir_all(work_dir.join("src")).unwrap();
+    fs::create_dir_all(work_dir.join("docs")).unwrap();
+    fs::write(work_dir.join(".gitignore"), "ignored.rs\n").unwrap();
+    fs::write(work_dir.join("src/a.rs"), "line1\nline2\nline3\n").unwrap();
+    fs::write(work_dir.join("ignored.rs"), "ignored\n").unwrap();
+    fs::write(work_dir.join("docs/notes.txt"), "src/missing.rs:1\n").unwrap();
+    fs::write(secret, "secret\n").unwrap();
+    fs::write(
+        work_dir.join("docs/guide.md"),
+        format!(
+            "\
+src/a.rs:2
+src/a.rs:1-3
+[anchor](src/a.rs#L1-L3)
+src/a.rs:9
+src/a.rs:3-1
+src/missing.rs:1
+ignored.rs:1
+{}:1
+diagram.png:1
+Cargo.lock:1
+",
+            secret.display()
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn checks_citations_with_expected_schema_and_filters_skipped_extensions() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-check-citations-basic");
+    let outside_dir = std::env::temp_dir().join("alterlife-lint-cli-check-citations-outside");
+    let _ = fs::remove_dir_all(&work_dir);
+    let _ = fs::remove_dir_all(&outside_dir);
+    fs::create_dir_all(&outside_dir).unwrap();
+    let secret = outside_dir.join("secret.rs");
+    write_citation_schema_fixture(&work_dir, &secret);
+
+    let hits = run_check_citations_json(&work_dir, &[Path::new("docs")], None);
+    let expected = [
+        serde_json::json!({ "doc": "docs/guide.md", "line": 1, "target": "src/a.rs", "start_line": 2, "end_line": null, "exists": true, "in_bounds": true }),
+        serde_json::json!({ "doc": "docs/guide.md", "line": 2, "target": "src/a.rs", "start_line": 1, "end_line": 3, "exists": true, "in_bounds": true }),
+        serde_json::json!({ "doc": "docs/guide.md", "line": 3, "target": "src/a.rs", "start_line": 1, "end_line": 3, "exists": true, "in_bounds": true }),
+        serde_json::json!({ "doc": "docs/guide.md", "line": 4, "target": "src/a.rs", "start_line": 9, "end_line": null, "exists": true, "in_bounds": false }),
+        serde_json::json!({ "doc": "docs/guide.md", "line": 5, "target": "src/a.rs", "start_line": 3, "end_line": 1, "exists": true, "in_bounds": false }),
+        serde_json::json!({ "doc": "docs/guide.md", "line": 6, "target": "src/missing.rs", "start_line": 1, "end_line": null, "exists": false, "in_bounds": false }),
+        serde_json::json!({ "doc": "docs/guide.md", "line": 7, "target": "ignored.rs", "start_line": 1, "end_line": null, "exists": false, "in_bounds": false }),
+    ];
+    assert_eq!(hits.len(), 8, "{hits:?}");
+    assert_eq!(&hits[..7], &expected);
+    assert_eq!(hits[7]["exists"], false);
+    assert_eq!(hits[7]["in_bounds"], false);
+
+    let _ = fs::remove_dir_all(&work_dir);
+    let _ = fs::remove_dir_all(&outside_dir);
+}
+
+#[test]
+fn checks_external_docs_and_cross_cwd_root_precedence() {
+    let repo_dir = std::env::temp_dir().join("alterlife-lint-cli-check-citations-repo");
+    let other_cwd = std::env::temp_dir().join("alterlife-lint-cli-check-citations-cwd");
+    let _ = fs::remove_dir_all(&repo_dir);
+    let _ = fs::remove_dir_all(&other_cwd);
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    fs::create_dir_all(repo_dir.join("docs")).unwrap();
+    fs::create_dir_all(&other_cwd).unwrap();
+
+    fs::write(repo_dir.join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+    fs::write(repo_dir.join("README.md"), "src/lib.rs:1\n").unwrap();
+    fs::write(repo_dir.join("docs/a.md"), "src/lib.rs:1\n").unwrap();
+    fs::write(other_cwd.join("README.md"), "src/wrong.rs:99\n").unwrap();
+    let external_doc = other_cwd.join("external.md");
+    fs::write(&external_doc, "src/lib.rs:1\n").unwrap();
+
+    let from_dot = run_check_citations_json(&repo_dir, &[Path::new(".")], Some(&other_cwd));
+    let from_dot_docs: Vec<&str> = from_dot
+        .iter()
+        .filter_map(|entry| entry["doc"].as_str())
+        .collect();
+    assert_eq!(from_dot_docs, vec!["README.md", "docs/a.md"]);
+
+    let from_readme =
+        run_check_citations_json(&repo_dir, &[Path::new("README.md")], Some(&other_cwd));
+    assert_eq!(from_readme.len(), 1, "{from_readme:?}");
+    assert_eq!(
+        (
+            from_readme[0]["target"].as_str(),
+            from_readme[0]["exists"].as_bool()
+        ),
+        (Some("src/lib.rs"), Some(true))
+    );
+
+    let external = run_check_citations_json(&repo_dir, &[&external_doc], None);
+    assert_eq!(
+        (
+            external.len(),
+            external[0]["doc"].as_str(),
+            external[0]["in_bounds"].as_bool()
+        ),
+        (
+            1,
+            Some(external_doc.to_string_lossy().replace('\\', "/").as_str()),
+            Some(true)
+        )
+    );
+
+    let relative_external =
+        run_check_citations_json(&repo_dir, &[Path::new("external.md")], Some(&other_cwd));
+    assert_eq!(
+        (
+            relative_external.len(),
+            relative_external[0]["doc"].as_str(),
+            relative_external[0]["in_bounds"].as_bool()
+        ),
+        (1, Some("external.md"), Some(true))
+    );
+
+    let _ = fs::remove_dir_all(&repo_dir);
+    let _ = fs::remove_dir_all(&other_cwd);
+}
+
+#[test]
+fn deduplicates_check_citations_inputs_by_canonical_path() {
+    let repo_dir = std::env::temp_dir().join("alterlife-lint-cli-check-citations-dedup");
+    let _ = fs::remove_dir_all(&repo_dir);
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    fs::create_dir_all(repo_dir.join("docs")).unwrap();
+    fs::write(repo_dir.join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+    fs::write(repo_dir.join("docs/a.md"), "src/lib.rs:1\n").unwrap();
+
+    let deduped = run_check_citations_json(
+        &repo_dir,
+        &[
+            Path::new("./docs/a.md"),
+            Path::new("docs/a.md"),
+            Path::new("docs"),
+        ],
+        None,
+    );
+    assert_eq!(deduped.len(), 1, "{deduped:?}");
+    assert_eq!(deduped[0]["doc"], "docs/a.md");
+
+    let _ = fs::remove_dir_all(&repo_dir);
+}
+
+#[test]
+fn returns_exit_code_two_for_invalid_check_citations_arguments() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-check-citations-errors");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let sample_doc = work_dir.join("README.md");
+    fs::write(&sample_doc, "# ok\n").unwrap();
+
+    let missing_root = Command::new(bin_path())
+        .args(["check-citations", "--root"])
+        .arg(work_dir.join("missing"))
+        .arg("README.md")
+        .output()
+        .unwrap();
+    assert_eq!(missing_root.status.code(), Some(2));
+
+    let file_root = Command::new(bin_path())
+        .args(["check-citations", "--root"])
+        .arg(&sample_doc)
+        .arg("README.md")
+        .output()
+        .unwrap();
+    assert_eq!(file_root.status.code(), Some(2));
+
+    let missing_doc = Command::new(bin_path())
+        .args(["check-citations", "--root"])
+        .arg(&work_dir)
+        .arg("missing.md")
+        .output()
+        .unwrap();
+    assert_eq!(missing_doc.status.code(), Some(2));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
