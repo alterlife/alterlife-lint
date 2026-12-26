@@ -266,3 +266,213 @@ fn checks_rust_let_condition_and_python_only_tmp_path_exemption() {
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn parses_and_emits_review_severity_with_exit_zero() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-review-severity");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("alterlife-lint.toml"),
+        "\
+profile = \"strict\"
+
+[rules]
+\"hygiene/no-todo\" = \"review\"
+
+[[custom_rules]]
+id = \"custom/check-note\"
+match = \"file\"
+pattern = \"REVIEW_ME\"
+severity = \"review\"
+message = \"Confirm this marker\"
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("sample.rs"),
+        "pub fn walk(rows: &[u8]) {\n    for i in 0..rows.len() {\n        let _ = rows[i];\n    }\n    // TODO: confirm wording\n    // REVIEW_ME\n}\n",
+    )
+    .unwrap();
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(ok, "review-only output must exit 0: {diagnostics:?}");
+    for expected_rule in [
+        "naming/single-letter-id",
+        "hygiene/no-todo",
+        "custom/check-note",
+    ] {
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic["rule"] == expected_rule && diagnostic["severity"] == "review"
+            }),
+            "missing review diagnostic for {expected_rule}: {diagnostics:?}"
+        );
+    }
+
+    let text_out = Command::new(bin_path())
+        .args(["lint", work_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(text_out.status.success());
+    let stderr = String::from_utf8_lossy(&text_out.stderr);
+    assert!(stderr.contains("(review)"), "{stderr}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+fn single_letter_sites(
+    diagnostics: &[serde_json::Value],
+    file_suffix: &str,
+) -> Vec<(u64, u64, String, String, String)> {
+    let mut rows: Vec<(u64, u64, String, String, String)> = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with(file_suffix))
+                && diagnostic["rule"] == "naming/single-letter-id"
+        })
+        .map(|diagnostic| {
+            let message = diagnostic["message"].as_str().unwrap();
+            let quoted = message
+                .split('\'')
+                .nth(1)
+                .unwrap_or_else(|| panic!("missing quoted identifier in {message}"));
+            (
+                diagnostic["line"].as_u64().unwrap(),
+                diagnostic["column"].as_u64().unwrap(),
+                diagnostic["rule"].as_str().unwrap().to_string(),
+                diagnostic["severity"].as_str().unwrap().to_string(),
+                quoted.to_string(),
+            )
+        })
+        .collect();
+    rows.sort_by_key(|row| (row.0, row.1));
+    rows
+}
+
+fn expected_single_letter_sites(
+    sites: &[(u64, u64, &str, &str)],
+) -> Vec<(u64, u64, String, String, String)> {
+    sites
+        .iter()
+        .map(|(line, column, severity, name)| {
+            (
+                *line,
+                *column,
+                "naming/single-letter-id".to_string(),
+                (*severity).to_string(),
+                (*name).to_string(),
+            )
+        })
+        .collect()
+}
+
+fn write_loop_header_fixtures(work_dir: &std::path::Path) {
+    fs::write(
+        work_dir.join("loop.rs"),
+        "\
+fn demo(rows: &[Vec<u8>], maybe_limit: Option<usize>) {
+    for i in 0..rows.len() {
+        let i = rows[i].len();
+        let _ = i;
+    }
+    for row in { let i = 1; 0..i } { let _ = row; }
+    for row in if let Some(j) = maybe_limit { 0..j } else { 0..1 } { let _ = row; }
+    for row in rows.iter().map(|k| k) { let _ = row; }
+    for x in rows { let _ = x; }
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("loop.py"),
+        "\
+def demo(rows, pairs):
+    for k in range(len(rows)):
+        z = k
+    else:
+        i = 0
+    for i, *j in pairs:
+        pass
+    for (x, y) in pairs:
+        pass
+    for [j, k] in pairs:
+        pass
+",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("loop.ts"),
+        "\
+function demo(items: number[], record: Record<string, number>): void {
+    for (let i = 0; i < items.length; i++) { const q = i; void q; }
+    for (const j of items) { void j; }
+    for (const k in record) { void k; }
+    for (let i = (() => { const j = 1; return j; })(); i < 1; i++) { void i; }
+}
+",
+    )
+    .unwrap();
+}
+
+#[test]
+fn emits_review_for_ijk_in_for_headers_only_and_respects_off() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-loop-header-review");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+    write_loop_header_fixtures(&work_dir);
+
+    let (ok, diagnostics) = lint_json(&[], &work_dir);
+    assert!(!ok);
+    assert_eq!(
+        single_letter_sites(&diagnostics, "loop.rs"),
+        expected_single_letter_sites(&[
+            (2, 9, "review", "i"),
+            (3, 13, "error", "i"),
+            (6, 22, "error", "i"),
+            (7, 28, "error", "j"),
+            (8, 33, "error", "k"),
+            (9, 9, "error", "x"),
+        ])
+    );
+    assert_eq!(
+        single_letter_sites(&diagnostics, "loop.py"),
+        expected_single_letter_sites(&[
+            (2, 9, "review", "k"),
+            (3, 9, "error", "z"),
+            (5, 9, "error", "i"),
+            (6, 9, "review", "i"),
+            (6, 13, "review", "j"),
+            (8, 10, "error", "x"),
+            (8, 13, "error", "y"),
+            (10, 10, "review", "j"),
+            (10, 13, "review", "k"),
+        ])
+    );
+    assert_eq!(
+        single_letter_sites(&diagnostics, "loop.ts"),
+        expected_single_letter_sites(&[
+            (2, 14, "review", "i"),
+            (2, 52, "error", "q"),
+            (3, 16, "review", "j"),
+            (4, 16, "review", "k"),
+            (5, 14, "review", "i"),
+            (5, 33, "error", "j"),
+        ])
+    );
+
+    fs::write(
+        work_dir.join("alterlife-lint.toml"),
+        "profile = \"strict\"\n\n[rules]\n\"naming/single-letter-id\" = \"off\"\n",
+    )
+    .unwrap();
+    let (_, off_diagnostics) = lint_json(&[], &work_dir);
+    assert!(single_letter_sites(&off_diagnostics, "loop.rs").is_empty());
+    assert!(single_letter_sites(&off_diagnostics, "loop.py").is_empty());
+    assert!(single_letter_sites(&off_diagnostics, "loop.ts").is_empty());
+
+    let _ = fs::remove_dir_all(&work_dir);
+}

@@ -39,7 +39,6 @@ const PYTHON_SYNTAX: SyntaxKinds = SyntaxKinds {
         "try_statement",
     ],
     blocks: &["block"],
-    loops: &["for_statement"],
     logical_operators: &["boolean_operator"],
     logical_operator_tokens: &[],
 };
@@ -59,6 +58,10 @@ impl Analyzer for Python {
 
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool {
         syntax_checks::is_binding_identifier(node, parent)
+    }
+
+    fn loop_header_field(&self, loop_kind: &str) -> Option<&'static str> {
+        (loop_kind == "for_statement").then_some("left")
     }
 
     fn is_self_param(&self, param: Node<'_>, bytes: &[u8]) -> bool {

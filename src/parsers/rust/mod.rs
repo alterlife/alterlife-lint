@@ -36,7 +36,6 @@ const RUST_SYNTAX: SyntaxKinds = SyntaxKinds {
         "match_expression",
     ],
     blocks: &["block"],
-    loops: &["for_expression"],
     logical_operators: &[],
     logical_operator_tokens: &["&&", "||"],
 };
@@ -60,6 +59,10 @@ impl Analyzer for Rust {
 
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool {
         syntax_checks::is_binding_identifier(node, parent)
+    }
+
+    fn loop_header_field(&self, loop_kind: &str) -> Option<&'static str> {
+        (loop_kind == "for_expression").then_some("pattern")
     }
 
     fn is_self_param(&self, param: Node<'_>, _bytes: &[u8]) -> bool {

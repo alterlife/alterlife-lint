@@ -219,14 +219,10 @@ fn is_loop_header_variable(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
     let syntax = analyzer.syntax();
     let mut child = node;
     while let Some(parent) = child.parent() {
-        if syntax.is_loop(parent.kind()) {
-            let in_body = parent
-                .child_by_field_name("body")
-                .is_some_and(|body| body.id() == child.id());
-            let in_alternative = parent
-                .child_by_field_name("alternative")
-                .is_some_and(|alternative| alternative.id() == child.id());
-            return !in_body && !in_alternative;
+        if let Some(binding_field) = analyzer.loop_header_field(parent.kind()) {
+            return parent
+                .child_by_field_name(binding_field)
+                .is_some_and(|header| header.id() == child.id());
         }
         if syntax.is_function(parent.kind()) {
             return false;
@@ -286,8 +282,7 @@ fn starts_with_optional_sep_digit(tail: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{LintConfig, Severity};
-    use crate::parsers::ecmascript::TYPESCRIPT;
+    use crate::config::LintConfig;
     use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;
     use crate::parsers::rust::RUST;
@@ -421,106 +416,5 @@ mod tests {
             .iter()
             .any(|diagnostic| diagnostic.rule == "naming/transition-id"
                 && diagnostic.message.contains("tmp_path")));
-    }
-
-    fn collect_binding_diagnostics(
-        analyzer: &'static dyn Analyzer,
-        path: &str,
-        source: &str,
-        config: &crate::config::LintConfig,
-    ) -> Vec<(crate::config::Severity, String)> {
-        let tree = crate::parsers::parse_source(analyzer, source).unwrap();
-        let resolved = config.resolve_for_path(std::path::Path::new(path), "");
-        let mut session = LintSession::with_resolved(config, std::path::Path::new(path), &resolved);
-        let context = AstContext {
-            analyzer,
-            bytes: source.as_bytes(),
-            line_offset: 0,
-            in_tests: false,
-        };
-        let mut stack = vec![tree.root_node()];
-        while let Some(node) = stack.pop() {
-            if is_binding_identifier_node(node, analyzer) {
-                let position = SourcePos {
-                    line: node.start_position().row + 1,
-                    column: node.start_position().column + 1,
-                };
-                check_binding_identifier(node, &context, position, &mut session);
-            }
-            let mut cursor = node.walk();
-            stack.extend(node.children(&mut cursor));
-        }
-        session
-            .diagnostics
-            .into_iter()
-            .map(|diagnostic| (diagnostic.severity, diagnostic.message))
-            .collect()
-    }
-
-    #[test]
-    fn emits_review_for_ijk_in_for_headers_only_and_respects_off() {
-        let config = LintConfig::default();
-        let rs_hits = collect_binding_diagnostics(
-            &RUST,
-            "loop.rs",
-            "fn demo(rows: &[Vec<u8>]) { for i in 0..rows.len() { let a = i; let _ = a; for j in 0..rows[i].len() { let i = j; let _ = i; } } for x in rows { let _ = x; } }\n",
-            &config,
-        );
-        assert!(rs_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Review && message.contains("'i'")));
-        assert!(rs_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Review && message.contains("'j'")));
-        assert!(rs_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Error && message.contains("'a'")));
-        assert!(rs_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Error && message.contains("'i'")));
-        assert!(rs_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Error && message.contains("'x'")));
-
-        let py_hits = collect_binding_diagnostics(
-            &PYTHON,
-            "loop.py",
-            "def demo(rows):\n    for k in range(len(rows)):\n        z = k\n    else:\n        i = 0\n",
-            &config,
-        );
-        assert!(py_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Review && message.contains("'k'")));
-        assert!(py_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Error && message.contains("'z'")));
-        assert!(py_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Error && message.contains("'i'")));
-
-        let ts_hits = collect_binding_diagnostics(
-            &TYPESCRIPT,
-            "loop.ts",
-            "function demo(limit: number): void { for (let i = 0; i < limit; i++) { const q = i; void q; } }\n",
-            &config,
-        );
-        assert!(ts_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Review && message.contains("'i'")));
-        assert!(ts_hits
-            .iter()
-            .any(|(severity, message)| *severity == Severity::Error && message.contains("'q'")));
-
-        let mut off_config = LintConfig::default();
-        off_config
-            .rules
-            .insert("naming/single-letter-id".to_string(), Severity::Off);
-        assert!(collect_binding_diagnostics(
-            &RUST,
-            "loop.rs",
-            "fn demo() { for i in 0..2 { let _ = i; } }\n",
-            &off_config,
-        )
-        .is_empty());
     }
 }

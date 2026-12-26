@@ -14,6 +14,9 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
             .child_by_field_name("left")
             .is_some_and(|target| target.id() == node.id());
     }
+    if is_python_pattern_kind(parent.kind()) {
+        return node.kind() == "identifier" && is_for_left_pattern(parent);
+    }
     matches!(
         parent.kind(),
         "function_definition"
@@ -23,6 +26,29 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
     ) && parent
         .child_by_field_name("name")
         .is_some_and(|target| target.id() == node.id())
+}
+
+fn is_python_pattern_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "pattern_list" | "tuple_pattern" | "list_pattern" | "list_splat_pattern"
+    )
+}
+
+fn is_for_left_pattern(node: Node<'_>) -> bool {
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        if parent.kind() == "for_statement" {
+            return parent
+                .child_by_field_name("left")
+                .is_some_and(|left| left.id() == child.id());
+        }
+        if !is_python_pattern_kind(parent.kind()) {
+            return false;
+        }
+        child = parent;
+    }
+    false
 }
 
 pub(super) fn is_self_param(param: Node<'_>, bytes: &[u8]) -> bool {

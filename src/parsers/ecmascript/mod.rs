@@ -70,7 +70,6 @@ const SCRIPT_SYNTAX: SyntaxKinds = SyntaxKinds {
         "try_statement",
     ],
     blocks: &["statement_block"],
-    loops: &["for_statement", "for_in_statement"],
     logical_operators: &[],
     logical_operator_tokens: &["&&", "||", "??"],
 };
@@ -98,6 +97,14 @@ impl Analyzer for ScriptAnalyzer {
 
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool {
         syntax_checks::is_binding_identifier(node, parent)
+    }
+
+    fn loop_header_field(&self, loop_kind: &str) -> Option<&'static str> {
+        match loop_kind {
+            "for_statement" => Some("initializer"),
+            "for_in_statement" => Some("left"),
+            _ => None,
+        }
     }
 
     fn is_non_value_ref(&self, node: Node<'_>, parent: Node<'_>) -> bool {

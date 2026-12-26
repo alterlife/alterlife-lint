@@ -21,6 +21,17 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
                 .child_by_field_name("parameter")
                 .is_some_and(|target| target.id() == node.id());
     }
+    if parent.kind() == "for_in_statement" {
+        let mut cursor = parent.walk();
+        let declares_binding = parent
+            .children(&mut cursor)
+            .any(|child| matches!(child.kind(), "const" | "let" | "var"));
+        return declares_binding
+            && node.kind() == "identifier"
+            && parent
+                .child_by_field_name("left")
+                .is_some_and(|target| target.id() == node.id());
+    }
     matches!(
         parent.kind(),
         "variable_declarator"

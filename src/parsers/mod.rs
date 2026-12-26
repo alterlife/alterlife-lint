@@ -55,7 +55,6 @@ pub struct SyntaxKinds {
     pub branches: &'static [&'static str],
     pub nesting: &'static [&'static str],
     pub blocks: &'static [&'static str],
-    pub loops: &'static [&'static str],
     pub logical_operators: &'static [&'static str],
     pub logical_operator_tokens: &'static [&'static str],
 }
@@ -80,10 +79,6 @@ impl SyntaxKinds {
     pub fn is_block(&self, kind: &str) -> bool {
         self.blocks.contains(&kind)
     }
-
-    pub fn is_loop(&self, kind: &str) -> bool {
-        self.loops.contains(&kind)
-    }
 }
 
 /// Per-language strategy encapsulating Tree-sitter grammar, indexing, and lint semantics.
@@ -92,6 +87,10 @@ pub trait Analyzer: Sync {
     fn syntax(&self) -> &'static SyntaxKinds;
     fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>);
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool;
+
+    fn loop_header_field(&self, _loop_kind: &str) -> Option<&'static str> {
+        None
+    }
 
     fn resolve_function_name<'a>(&self, node: Node<'a>) -> Option<Node<'a>> {
         node.child_by_field_name("name")
