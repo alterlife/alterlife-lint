@@ -53,9 +53,9 @@ impl AsciiRuleOverrides {
 #[derive(Debug, Clone, Default)]
 pub(super) struct MarkdownRuleOverrides {
     pub frontmatter_keys: Option<Vec<String>>,
-    pub citations_message: Option<String>,
-    pub citation_skip_extensions: Option<Vec<String>>,
-    pub citation_skip_names: Option<Vec<String>>,
+    pub line_refs_message: Option<String>,
+    pub line_ref_skip_extensions: Option<Vec<String>>,
+    pub line_ref_skip_names: Option<Vec<String>>,
 }
 
 impl MarkdownRuleOverrides {
@@ -63,14 +63,14 @@ impl MarkdownRuleOverrides {
         if let Some(ref keys) = self.frontmatter_keys {
             target.frontmatter_keys = keys.clone();
         }
-        if let Some(ref message) = self.citations_message {
-            target.citations_message = Some(message.clone());
+        if let Some(ref message) = self.line_refs_message {
+            target.line_refs_message = Some(message.clone());
         }
-        if let Some(ref extensions) = self.citation_skip_extensions {
-            target.citation_skip_extensions = extensions.clone();
+        if let Some(ref extensions) = self.line_ref_skip_extensions {
+            target.line_ref_skip_extensions = extensions.clone();
         }
-        if let Some(ref names) = self.citation_skip_names {
-            target.citation_skip_names = names.clone();
+        if let Some(ref names) = self.line_ref_skip_names {
+            target.line_ref_skip_names = names.clone();
         }
     }
 }

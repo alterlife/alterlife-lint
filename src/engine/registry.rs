@@ -101,6 +101,15 @@ impl RuleRegistry {
         })
     }
 
+    pub fn has_active_file_index_rule(&self, frame: &RuleFrame<'_>) -> bool {
+        let target = frame.plan.target_for(frame.is_markdown);
+        let context = RuleContext::new(frame, &self.catalog);
+        self.document_rules.iter().any(|&index| {
+            let rule = &self.rules[index];
+            rule.is_file_index_rule() && rule.matches_target(&target) && rule.is_enabled(&context)
+        })
+    }
+
     pub fn dispatch(&self, event: LintEvent<'_>, frame: &RuleFrame<'_>, out: &mut Vec<Diagnostic>) {
         let indices = self.bucket_for(event);
         if indices.is_empty() {

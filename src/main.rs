@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,8 +10,8 @@ use globset::GlobSet;
 
 use crate::config::{CustomRuleConfig, LintConfig};
 use crate::engine::{LintReport, Profile, RuleCatalog, RuleRegistry, WorkspaceIndex};
-use crate::file_discovery::collect_target_files;
-use crate::reference_graph::ReferenceGraph;
+use crate::file_discovery::{collect_target_files, normalize_match_path};
+use crate::reference_graph::{canonicalize_root, ReferenceGraph};
 use crate::rules::custom_rule::{compile_custom_rules, CustomRuleSpec};
 
 mod config;
@@ -150,6 +152,7 @@ fn run_lint_command(
 struct LazyWorkspaceIndex {
     root: PathBuf,
     excludes: GlobSet,
+    tracked_files: OnceLock<HashSet<PathBuf>>,
     graph: OnceLock<ReferenceGraph>,
 }
 
@@ -158,6 +161,7 @@ impl LazyWorkspaceIndex {
         Self {
             root,
             excludes,
+            tracked_files: OnceLock::new(),
             graph: OnceLock::new(),
         }
     }
@@ -175,6 +179,40 @@ impl WorkspaceIndex for LazyWorkspaceIndex {
         let built = ReferenceGraph::build(&self.root, &self.excludes)?;
         let _ = self.graph.set(built);
         Ok(())
+    }
+
+    fn ensure_files_indexed(&self) -> io::Result<()> {
+        if self.graph.get().is_some() || self.tracked_files.get().is_some() {
+            return Ok(());
+        }
+        let canonical_root = canonicalize_root(&self.root)?;
+        let files = collect_target_files(
+            std::slice::from_ref(&canonical_root),
+            &self.excludes,
+            Some(&canonical_root),
+        )?;
+        let mut tracked = HashSet::with_capacity(files.len());
+        for file_path in files {
+            let is_symlink = fs::symlink_metadata(&file_path)
+                .is_ok_and(|metadata| metadata.file_type().is_symlink());
+            if is_symlink {
+                continue;
+            }
+            if let Ok(relative) = file_path.strip_prefix(&canonical_root) {
+                tracked.insert(PathBuf::from(normalize_match_path(relative)));
+            }
+        }
+        let _ = self.tracked_files.set(tracked);
+        Ok(())
+    }
+
+    fn has_tracked_file(&self, relative_path: &Path) -> Option<bool> {
+        if let Some(graph) = self.graph.get() {
+            return Some(graph.has_tracked_file(relative_path));
+        }
+        self.tracked_files
+            .get()
+            .map(|tracked| tracked.contains(relative_path))
     }
 
     fn reference_graph(&self) -> Option<&ReferenceGraph> {

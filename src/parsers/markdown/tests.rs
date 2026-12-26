@@ -145,3 +145,35 @@ Use `alpha` and `` beta ``.
     );
     assert!(!spans[2].0.contains('>'));
 }
+
+#[test]
+fn parses_scoped_paths_extensionless_files_and_link_anchors_while_skipping_prose_colons() {
+    let doc = "\
+Check @scope/pkg/index.ts:10, Makefile:5, scripts/build:3, and src/a+b.rs:2.
+Ignore note:1, step:2, [remote](https://example.com/a.rs#L10), and [frag](#L4).
+Link [local](src/file.rs#L10-L12) and [single](src/other.rs#L7).
+";
+    let parsed = parse_markdown(doc);
+    let summary: Vec<(&str, usize, Option<usize>)> = parsed
+        .citations
+        .iter()
+        .map(|citation| {
+            (
+                citation.target.as_str(),
+                citation.start_line,
+                citation.end_line,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("@scope/pkg/index.ts", 10, None),
+            ("Makefile", 5, None),
+            ("scripts/build", 3, None),
+            ("src/a+b.rs", 2, None),
+            ("src/file.rs", 10, Some(12)),
+            ("src/other.rs", 7, None),
+        ]
+    );
+}

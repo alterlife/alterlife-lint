@@ -6,8 +6,8 @@ pub mod complexity_limits;
 pub mod custom_rule;
 pub mod graph_checks;
 pub mod identifier_naming;
-pub mod markdown_citations;
 pub mod markdown_frontmatter;
+pub mod markdown_line_refs;
 mod naming_terms;
 pub mod pattern_rules;
 mod ref_scan;
@@ -21,7 +21,7 @@ pub fn builtin_rules() -> Vec<Box<dyn Rule>> {
         Box::new(text_encoding::AsciiRule),
         Box::new(text_encoding::MaxFileLinesRule),
         Box::new(markdown_frontmatter::RequireFrontmatterRule),
-        Box::new(markdown_citations::ValidCitationsRule),
+        Box::new(markdown_line_refs::ValidLineRefsRule),
         Box::new(graph_checks::GraphChecksRule),
         Box::new(code_hygiene::SyntaxRule),
         Box::new(code_hygiene::CommentHygieneRule),

@@ -54,6 +54,11 @@ impl<'a> RuleContext<'a> {
         self.workspace.map(WorkspaceIndex::root)
     }
 
+    pub fn is_tracked_file(&self, relative_path: &Path) -> Option<bool> {
+        self.workspace
+            .and_then(|workspace| workspace.has_tracked_file(relative_path))
+    }
+
     pub fn reference_graph(&self) -> Option<&ReferenceGraph> {
         self.workspace.and_then(WorkspaceIndex::reference_graph)
     }
@@ -186,6 +191,10 @@ pub trait Rule: Sync {
     }
 
     fn is_graph_rule(&self) -> bool {
+        false
+    }
+
+    fn is_file_index_rule(&self) -> bool {
         false
     }
 

@@ -89,6 +89,10 @@ impl ReferenceGraph {
         self.symbols.contains(name)
     }
 
+    pub fn has_tracked_file(&self, relative_path: &Path) -> bool {
+        self.all_files.contains(relative_path)
+    }
+
     pub fn resolve_existing_file(&self, doc_path: &Path, target: &str) -> Option<PathBuf> {
         let stripped = target.trim_start_matches("./");
         if stripped.is_empty() {

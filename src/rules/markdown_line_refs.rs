@@ -5,26 +5,28 @@ use crate::engine::{
     Diagnostic, FileTarget, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions,
     TestScope,
 };
+use crate::file_discovery::{normalize_match_path, read_utf8_if_text};
 use crate::parsers::markdown::CitationSpan;
 
-const CITATIONS_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
-    "markdown/valid-citations",
+const LINE_REFS_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
+    "markdown/valid-line-refs",
     Severity::Off,
     Severity::Off,
     TestScope::Enforced,
 )];
 
-enum CitationResolution {
+enum TargetResolution {
     ContainedFile(PathBuf),
+    IgnoredOrExcluded,
     OutsideRoot,
     Missing,
 }
 
-pub struct ValidCitationsRule;
+pub struct ValidLineRefsRule;
 
-impl Rule for ValidCitationsRule {
+impl Rule for ValidLineRefsRule {
     fn descriptors(&self) -> &[RuleDescriptor] {
-        CITATIONS_DESCRIPTORS
+        LINE_REFS_DESCRIPTORS
     }
 
     fn subscriptions(&self) -> Subscriptions {
@@ -38,29 +40,32 @@ impl Rule for ValidCitationsRule {
         target.is_markdown
     }
 
+    fn is_file_index_rule(&self) -> bool {
+        true
+    }
+
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
         let LintEvent::Document(document_event) = event else {
             return;
         };
         let markdown_options = &context.options.markdown;
-        let base_root = context.workspace_root().or_else(|| context.path.parent());
         for citation in &document_event.document.citations {
             if should_skip_target(
                 &citation.target,
-                &markdown_options.citation_skip_extensions,
-                &markdown_options.citation_skip_names,
+                &markdown_options.line_ref_skip_extensions,
+                &markdown_options.line_ref_skip_names,
             ) {
                 continue;
             }
-            if let Some(reason) = validate_citation(citation, base_root, context.path) {
-                let message = match &markdown_options.citations_message {
+            if let Some(reason) = validate_line_ref(citation, context) {
+                let message = match &markdown_options.line_refs_message {
                     Some(prefix) => format!("{prefix}: {reason}"),
                     None => reason,
                 };
                 context.emit(
                     citation.line,
                     citation.column,
-                    "markdown/valid-citations",
+                    "markdown/valid-line-refs",
                     message,
                     out,
                 );
@@ -80,37 +85,48 @@ fn should_skip_target(target: &str, skip_extensions: &[String], skip_names: &[St
     skip_names.iter().any(|needle| target.contains(needle))
 }
 
-fn validate_citation(
-    citation: &CitationSpan,
-    workspace_root: Option<&Path>,
-    doc_path: &Path,
-) -> Option<String> {
-    let resolved = match resolve_citation_path(&citation.target, workspace_root, doc_path) {
-        CitationResolution::ContainedFile(path) => path,
-        CitationResolution::OutsideRoot => {
+fn validate_line_ref(citation: &CitationSpan, context: &RuleContext<'_>) -> Option<String> {
+    let resolved = match resolve_line_ref_path(&citation.target, context) {
+        TargetResolution::ContainedFile(path) => path,
+        TargetResolution::IgnoredOrExcluded => {
             return Some(format!(
-                "Citation target '{}' resolves outside the workspace root",
+                "Line reference target '{}' is ignored or excluded from workspace",
                 citation.target
             ));
         }
-        CitationResolution::Missing => {
+        TargetResolution::OutsideRoot => {
             return Some(format!(
-                "Citation target '{}' does not exist",
+                "Line reference target '{}' resolves outside the workspace root",
+                citation.target
+            ));
+        }
+        TargetResolution::Missing => {
+            return Some(format!(
+                "Line reference target '{}' does not exist",
                 citation.target
             ));
         }
     };
     if !resolved.is_file() {
         return Some(format!(
-            "Citation target '{}' is not a regular file",
+            "Line reference target '{}' is not a regular file",
             citation.target
         ));
     }
-    let Ok(content) = fs::read_to_string(&resolved) else {
-        return Some(format!(
-            "Citation target '{}' is unreadable",
-            citation.target
-        ));
+    let content = match read_utf8_if_text(&resolved) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            return Some(format!(
+                "Line reference target '{}' is a binary or non-UTF-8 file",
+                citation.target
+            ));
+        }
+        Err(_) => {
+            return Some(format!(
+                "Line reference target '{}' is unreadable",
+                citation.target
+            ));
+        }
     };
     let line_count = content.lines().count();
     check_line_bounds(
@@ -121,19 +137,17 @@ fn validate_citation(
     )
 }
 
-fn resolve_citation_path(
-    target: &str,
-    workspace_root: Option<&Path>,
-    doc_path: &Path,
-) -> CitationResolution {
+fn resolve_line_ref_path(target: &str, context: &RuleContext<'_>) -> TargetResolution {
     if Path::new(target).is_absolute() {
-        return CitationResolution::OutsideRoot;
+        return TargetResolution::OutsideRoot;
     }
+    let workspace_root = context.workspace_root();
+    let doc_path = context.path;
     let Some(canonical_root) = workspace_root
         .or_else(|| doc_path.parent())
         .and_then(|root| fs::canonicalize(root).ok())
     else {
-        return CitationResolution::Missing;
+        return TargetResolution::Missing;
     };
     let stripped = target.trim_start_matches("./");
     let candidates = [
@@ -145,16 +159,22 @@ fn resolve_citation_path(
         let Ok(canonical_candidate) = fs::canonicalize(&candidate) else {
             continue;
         };
-        if !canonical_candidate.starts_with(&canonical_root) {
+        let Ok(relative) = canonical_candidate.strip_prefix(&canonical_root) else {
             saw_outside_root = true;
             continue;
+        };
+        let normalized_relative = PathBuf::from(normalize_match_path(relative));
+        if canonical_candidate.is_file()
+            && context.is_tracked_file(&normalized_relative) == Some(false)
+        {
+            return TargetResolution::IgnoredOrExcluded;
         }
-        return CitationResolution::ContainedFile(canonical_candidate);
+        return TargetResolution::ContainedFile(canonical_candidate);
     }
     if saw_outside_root {
-        CitationResolution::OutsideRoot
+        TargetResolution::OutsideRoot
     } else {
-        CitationResolution::Missing
+        TargetResolution::Missing
     }
 }
 
@@ -166,18 +186,18 @@ fn check_line_bounds(
 ) -> Option<String> {
     if start_line == 0 || start_line > line_count {
         return Some(format!(
-            "Citation '{target}:{start_line}' is out of bounds (file has {line_count} lines)"
+            "Line reference '{target}:{start_line}' is out of bounds (file has {line_count} lines)"
         ));
     }
     if let Some(end) = end_line {
         if end < start_line {
             return Some(format!(
-                "Citation '{target}:{start_line}-{end}' has end line before start line"
+                "Line reference '{target}:{start_line}-{end}' has end line before start line"
             ));
         }
         if end > line_count {
             return Some(format!(
-                "Citation '{target}:{start_line}-{end}' is out of bounds (file has {line_count} lines)"
+                "Line reference '{target}:{start_line}-{end}' is out of bounds (file has {line_count} lines)"
             ));
         }
     }
@@ -186,7 +206,7 @@ fn check_line_bounds(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::io;
 
     use crate::engine::{DocumentEvent, RuleCatalog, RuleOptions, WorkspaceIndex};
@@ -195,15 +215,22 @@ mod tests {
 
     use super::*;
 
-    struct TestWorkspace(PathBuf);
+    struct TestWorkspace {
+        root: PathBuf,
+        tracked: HashSet<PathBuf>,
+    }
 
     impl WorkspaceIndex for TestWorkspace {
         fn root(&self) -> &Path {
-            &self.0
+            &self.root
         }
 
         fn ensure_indexed(&self) -> io::Result<()> {
             Ok(())
+        }
+
+        fn has_tracked_file(&self, relative_path: &Path) -> Option<bool> {
+            Some(self.tracked.contains(relative_path))
         }
 
         fn reference_graph(&self) -> Option<&ReferenceGraph> {
@@ -211,19 +238,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn validates_paths_bounds_skips_and_blocks_outside_root_targets() {
-        let base = std::env::temp_dir().join("alterlife-lint-unit-valid-citations");
-        let outside = std::env::temp_dir().join("alterlife-lint-unit-citations-outside");
-        let _ = fs::remove_dir_all(&base);
-        let _ = fs::remove_dir_all(&outside);
+    fn write_fixture(base: &Path, outside: &Path) -> (String, TestWorkspace) {
+        let _ = fs::remove_dir_all(base);
+        let _ = fs::remove_dir_all(outside);
         fs::create_dir_all(base.join("src")).unwrap();
         fs::create_dir_all(base.join("dir.rs")).unwrap();
-        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(outside).unwrap();
         fs::write(base.join("src/a.rs"), "line1\nline2\nline3\n").unwrap();
+        fs::write(base.join("src/ignored.rs"), "line1\n").unwrap();
+        fs::write(base.join("src/blob.bin"), [0xff_u8, 0x00, 0xfe]).unwrap();
+        fs::write(base.join("Makefile"), "all:\n\techo ok\n").unwrap();
         let secret = outside.join("secret.rs");
         fs::write(&secret, "secret\n").unwrap();
-
+        let tracked = HashSet::from([
+            PathBuf::from("src/a.rs"),
+            PathBuf::from("src/blob.bin"),
+            PathBuf::from("Makefile"),
+        ]);
         let source = format!(
             "\
 src/a.rs:2
@@ -233,26 +264,43 @@ src/a.rs:3-1
 src/a.rs:2-5
 src/missing.rs:1
 dir.rs:1
-../alterlife-lint-unit-citations-outside/secret.rs:1
+../alterlife-lint-unit-line-refs-outside/secret.rs:1
 {}:1
+src/ignored.rs:1
+src/blob.bin:1
+Makefile:9
+[anchor](src/a.rs#L1-L5)
 img.png:1
 skip_me.rs:1
 ",
             secret.display()
         );
-        let rules: Vec<Box<dyn Rule>> = vec![Box::new(ValidCitationsRule)];
+        (
+            source,
+            TestWorkspace {
+                root: base.to_path_buf(),
+                tracked,
+            },
+        )
+    }
+
+    #[test]
+    fn validates_bounds_ignores_binaries_extensionless_anchors_and_outside_root() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-line-refs");
+        let outside = std::env::temp_dir().join("alterlife-lint-unit-line-refs-outside");
+        let (source, workspace) = write_fixture(&base, &outside);
+        let rules: Vec<Box<dyn Rule>> = vec![Box::new(ValidLineRefsRule)];
         let catalog = RuleCatalog::from_rules(&rules);
-        let rule_map = HashMap::from([("markdown/valid-citations".to_string(), Severity::Error)]);
+        let rule_map = HashMap::from([("markdown/valid-line-refs".to_string(), Severity::Error)]);
         let mut options = RuleOptions::default();
-        options.markdown.citation_skip_names = vec!["skip_me".to_string()];
-        options.markdown.citations_message = Some("Bad cite".to_string());
-        let workspace = TestWorkspace(base.clone());
+        options.markdown.line_ref_skip_names = vec!["skip_me".to_string()];
+        options.markdown.line_refs_message = Some("Bad ref".to_string());
         let doc_path = base.join("README.md");
         let context = RuleContext::for_test(&doc_path, None, &options, &rule_map, &catalog)
             .with_workspace(&workspace);
         let document = parse_markdown(&source);
         let mut out = Vec::new();
-        ValidCitationsRule.on_event(
+        ValidLineRefsRule.on_event(
             LintEvent::Document(DocumentEvent {
                 document: &document,
             }),
@@ -260,12 +308,20 @@ skip_me.rs:1
             &mut out,
         );
         let lines: Vec<usize> = out.iter().map(|diagnostic| diagnostic.line).collect();
-        assert_eq!(lines, vec![2, 3, 4, 5, 6, 7, 8, 9], "{out:?}");
+        assert_eq!(
+            lines,
+            vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+            "{out:?}"
+        );
         assert!(out[6].message.contains("outside the workspace root"));
         assert!(out[7].message.contains("outside the workspace root"));
+        assert!(out[8].message.contains("ignored or excluded"));
+        assert!(out[9].message.contains("binary or non-UTF-8"));
+        assert!(out[10].message.contains("Makefile:9"));
+        assert!(out[11].message.contains("src/a.rs:1-5"));
         assert!(out
             .iter()
-            .all(|diagnostic| diagnostic.message.starts_with("Bad cite:")));
+            .all(|diagnostic| diagnostic.message.starts_with("Bad ref:")));
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
     }

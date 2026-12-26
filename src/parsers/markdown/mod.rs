@@ -94,6 +94,7 @@ pub fn parse_markdown(source: &str) -> MarkdownDocument {
         &blocks.excluded_byte_ranges,
         &inline.code_span_ranges,
         &inline.inline_code,
+        &links,
     );
     MarkdownDocument {
         frontmatter: blocks.frontmatter,

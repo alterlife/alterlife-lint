@@ -81,11 +81,7 @@ fn lint_file(
         diagnostics,
     );
     if is_markdown && registry.has_active_document_rules(&file_frame) {
-        if registry.has_active_graph_rule(&file_frame) {
-            if let Some(index) = workspace {
-                index.ensure_indexed()?;
-            }
-        }
+        prepare_workspace_index(registry, &file_frame)?;
         let document = parse_markdown(&content);
         registry.dispatch(
             LintEvent::Document(DocumentEvent {
@@ -102,6 +98,19 @@ fn lint_file(
         lint_source_unit(&unit, &file_frame, registry, diagnostics);
     }
     Ok(())
+}
+
+fn prepare_workspace_index(registry: &RuleRegistry, file_frame: &RuleFrame<'_>) -> io::Result<()> {
+    let Some(index) = file_frame.workspace else {
+        return Ok(());
+    };
+    if registry.has_active_graph_rule(file_frame) {
+        index.ensure_indexed()
+    } else if registry.has_active_file_index_rule(file_frame) {
+        index.ensure_files_indexed()
+    } else {
+        Ok(())
+    }
 }
 
 struct WalkEnv<'a> {

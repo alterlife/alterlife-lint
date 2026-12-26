@@ -68,7 +68,7 @@ fn exits_two_for_invalid_unicode_and_custom_rule_configs() {
 
 const E2E_CONFIG: &str = "\
 [rules]
-\"markdown/valid-citations\" = \"error\"
+\"markdown/valid-line-refs\" = \"error\"
 \"graph/uncited-importers\" = \"warn\"
 \"graph/unresolved-refs\" = \"warn\"
 
@@ -176,7 +176,7 @@ fn runs_document_graph_node_text_and_ast_query_rules_end_to_end() {
         .collect();
     for expected in [
         "markdown/require-frontmatter",
-        "markdown/valid-citations",
+        "markdown/valid-line-refs",
         "graph/uncited-importers",
         "graph/unresolved-refs",
         "text/ascii",

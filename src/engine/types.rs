@@ -136,17 +136,17 @@ pub struct AsciiOptions {
 #[derive(Debug, Clone)]
 pub struct MarkdownOptions {
     pub frontmatter_keys: Vec<String>,
-    pub citations_message: Option<String>,
-    pub citation_skip_extensions: Vec<String>,
-    pub citation_skip_names: Vec<String>,
+    pub line_refs_message: Option<String>,
+    pub line_ref_skip_extensions: Vec<String>,
+    pub line_ref_skip_names: Vec<String>,
 }
 
 impl Default for MarkdownOptions {
     fn default() -> Self {
         Self {
             frontmatter_keys: Vec::new(),
-            citations_message: None,
-            citation_skip_extensions: vec![
+            line_refs_message: None,
+            line_ref_skip_extensions: vec![
                 ".png".to_string(),
                 ".jpg".to_string(),
                 ".jpeg".to_string(),
@@ -154,7 +154,7 @@ impl Default for MarkdownOptions {
                 ".gif".to_string(),
                 ".lock".to_string(),
             ],
-            citation_skip_names: Vec::new(),
+            line_ref_skip_names: Vec::new(),
         }
     }
 }
@@ -207,6 +207,12 @@ impl FilePlan {
 pub trait WorkspaceIndex: Sync {
     fn root(&self) -> &Path;
     fn ensure_indexed(&self) -> io::Result<()>;
+    fn ensure_files_indexed(&self) -> io::Result<()> {
+        Ok(())
+    }
+    fn has_tracked_file(&self, _relative_path: &Path) -> Option<bool> {
+        None
+    }
     fn reference_graph(&self) -> Option<&ReferenceGraph>;
 }
 
