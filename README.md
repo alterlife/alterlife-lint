@@ -150,7 +150,7 @@ pattern = "forbidden_marker"
 Precedence order (later entries win):
 1. `extends` (`preset:core`, `preset:strict`, or local TOML files; diamond graphs load each file once, and `[limits]` merges per field)
 2. `profile` (fills only non-explicit rules)
-3. Default preset blocks (`CODE_FILE_GLOBS` for `text/max-file-lines`, `.md` Unicode, `.astro`/`.svelte` embedded scripts, test paths)
+3. Default preset blocks (supported code extensions for `text/max-file-lines`, `.md` Unicode, `.astro`/`.svelte` embedded scripts, test paths)
 4. Explicit top-level `[rules]` entries
 5. User `[[config]]` blocks in file order
 

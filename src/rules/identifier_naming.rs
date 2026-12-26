@@ -176,14 +176,6 @@ fn is_predicate_name(name: &str) -> bool {
     })
 }
 
-struct BindingHit<'a> {
-    node: Node<'a>,
-    name: &'a str,
-    language: &'static dyn LintLanguage,
-    line: usize,
-    column: usize,
-}
-
 fn check_binding_identifier(
     node_event: NodeEvent<'_>,
     context: &RuleContext<'_>,
@@ -205,83 +197,57 @@ fn check_binding_identifier(
     {
         return;
     }
-    let hit = BindingHit {
-        node: node_event.node,
-        name,
-        language,
-        line: node_event.node.start_position().row + 1 + node_event.line_offset,
-        column: node_event.node.start_position().column + 1,
+    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
+    let column = node_event.node.start_position().column + 1;
+    let mut emit_if = |matched: bool, rule_id: &str, message: String| {
+        if matched {
+            context.emit(line, column, rule_id, message, out);
+        }
     };
-    if is_transition_name(name) {
-        context.emit(
-            hit.line,
-            hit.column,
-            "naming/transition-id",
-            format!("Identifier '{name}' contains a transition/patch marker"),
-            out,
-        );
-    }
-    if is_banned_gof_suffix(name) {
-        context.emit(
-            hit.line,
-            hit.column,
-            "naming/gof-pattern",
-            format!("Identifier '{name}' uses banned GoF pattern suffix"),
-            out,
-        );
-    }
-    check_identifier_hygiene(&hit, context, out);
-}
-
-fn check_identifier_hygiene(
-    hit: &BindingHit<'_>,
-    context: &RuleContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) {
-    if VAGUE_IDENTIFIERS.contains(&hit.name) {
-        context.emit(
-            hit.line,
-            hit.column,
-            "naming/vague-id",
-            format!("Vague identifier name '{}'", hit.name),
-            out,
-        );
-    }
-    if ABBREVIATED_IDENTIFIERS.contains(&hit.name) {
-        context.emit(
-            hit.line,
-            hit.column,
-            "naming/abbreviated-id",
-            format!(
-                "Abbreviated identifier '{}' is unclear out of context; spell out the full word or allowlist a repo convention",
-                hit.name
-            ),
-            out,
-        );
-    }
-    if hit.name.len() != 1 || ALLOWED_SINGLE_LETTER_IDS.contains(&hit.name) {
+    emit_if(
+        is_transition_name(name),
+        "naming/transition-id",
+        format!("Identifier '{name}' contains a transition/patch marker"),
+    );
+    emit_if(
+        is_banned_gof_suffix(name),
+        "naming/gof-pattern",
+        format!("Identifier '{name}' uses banned GoF pattern suffix"),
+    );
+    emit_if(
+        VAGUE_IDENTIFIERS.contains(&name),
+        "naming/vague-id",
+        format!("Vague identifier name '{name}'"),
+    );
+    emit_if(
+        ABBREVIATED_IDENTIFIERS.contains(&name),
+        "naming/abbreviated-id",
+        format!(
+            "Abbreviated identifier '{name}' is unclear out of context; spell out the full word or allowlist a repo convention"
+        ),
+    );
+    if name.len() != 1 || ALLOWED_SINGLE_LETTER_IDS.contains(&name) {
         return;
     }
-    if LOOP_REVIEW_SINGLE_LETTER_IDS.contains(&hit.name)
-        && is_loop_header_variable(hit.node, hit.language)
+    if LOOP_REVIEW_SINGLE_LETTER_IDS.contains(&name)
+        && is_loop_header_variable(node_event.node, language)
     {
         context.emit_review(
-            hit.line,
-            hit.column,
+            line,
+            column,
             "naming/single-letter-id",
             format!(
-                "Loop variable '{}' is short; confirm it is clear in context or spell out what it represents",
-                hit.name
+                "Loop variable '{name}' is short; confirm it is clear in context or spell out what it represents"
             ),
             out,
         );
         return;
     }
     context.emit(
-        hit.line,
-        hit.column,
+        line,
+        column,
         "naming/single-letter-id",
-        format!("Single-letter identifier '{}'", hit.name),
+        format!("Single-letter identifier '{name}'"),
         out,
     );
 }

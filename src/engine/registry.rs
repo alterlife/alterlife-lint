@@ -28,10 +28,11 @@ pub struct RuleRegistry {
 impl RuleRegistry {
     pub fn new(
         catalog: RuleCatalog,
-        mut builtin_rules: Vec<Box<dyn Rule>>,
+        builtin_rules: Vec<Box<dyn Rule>>,
         mut custom_rules: Vec<Box<dyn Rule>>,
     ) -> Self {
-        builtin_rules.append(&mut custom_rules);
+        let mut rules = builtin_rules;
+        rules.append(&mut custom_rules);
         let mut registry = Self {
             catalog,
             rules: Vec::new(),
@@ -43,7 +44,7 @@ impl RuleRegistry {
             binding_rules: Vec::new(),
             any_node_rules: Vec::new(),
         };
-        for (index, rule) in builtin_rules.iter().enumerate() {
+        for (index, rule) in rules.iter().enumerate() {
             let subscriptions = rule.subscriptions();
             if subscriptions.file {
                 registry.file_rules.push(index);
@@ -63,7 +64,7 @@ impl RuleRegistry {
                 }
             }
         }
-        registry.rules = builtin_rules;
+        registry.rules = rules;
         registry
     }
 
@@ -141,6 +142,9 @@ mod tests {
                 context.emit(1, 1, descriptor.id.as_ref(), "hit", out);
                 context.emit_review(2, 1, descriptor.id.as_ref(), "review hit", out);
             }
+            assert!(!context.is_active("r/unregistered"));
+            context.emit(3, 1, "r/unregistered", "unregistered hit", out);
+            context.emit_review(4, 1, "r/unregistered", "unregistered review hit", out);
         }
     }
 

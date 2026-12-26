@@ -70,15 +70,6 @@ impl Rule for FunctionLimitsRule {
     }
 }
 
-struct FunctionFrame<'a> {
-    node: Node<'a>,
-    body: Node<'a>,
-    bytes: &'a [u8],
-    language: &'static dyn LintLanguage,
-    line: usize,
-    column: usize,
-}
-
 /// Measures function body lines, statements, cyclomatic and cognitive complexity, nesting, and parameters.
 fn check_function_limits(
     node_event: NodeEvent<'_>,
@@ -89,105 +80,75 @@ fn check_function_limits(
         return;
     };
     let syntax = language.syntax();
-    let frame = FunctionFrame {
-        node: node_event.node,
-        body: node_event
-            .node
-            .child_by_field_name("body")
-            .unwrap_or(node_event.node),
-        bytes: node_event.bytes,
-        language,
-        line: node_event.node.start_position().row + 1 + node_event.line_offset,
-        column: node_event.node.start_position().column + 1,
-    };
+    let body = node_event
+        .node
+        .child_by_field_name("body")
+        .unwrap_or(node_event.node);
+    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
+    let column = node_event.node.start_position().column + 1;
     let limits = &context.options.limits;
 
-    let active_lines = count_active_lines(frame.body, language, frame.bytes);
-    if active_lines > limits.max_function_lines {
-        context.emit(
-            frame.line,
-            frame.column,
+    let active_lines = count_active_lines(body, language, node_event.bytes);
+    let statement_count = count_statements(body, syntax);
+    let complexity = 1 + count_branches(body, syntax, node_event.bytes);
+    let cognitive = compute_cognitive_complexity(body, syntax, node_event.bytes);
+    let nesting = max_control_nesting(body, syntax, 0);
+    let params = count_params(node_event.node, language, node_event.bytes);
+
+    let checks = [
+        (
             "complexity/max-function-lines",
-            format!(
-                "Function body has {active_lines} lines (max {})",
-                limits.max_function_lines
-            ),
-            out,
-        );
-    }
-    let statement_count = count_statements(frame.body, syntax);
-    if statement_count > limits.max_statements {
-        context.emit(
-            frame.line,
-            frame.column,
+            active_lines,
+            limits.max_function_lines,
+            "Function body has",
+            " lines",
+        ),
+        (
             "complexity/max-statements",
-            format!(
-                "Function has {statement_count} statements (max {})",
-                limits.max_statements
-            ),
-            out,
-        );
-    }
-    let complexity = 1 + count_branches(frame.body, syntax, frame.bytes);
-    if complexity > limits.max_complexity {
-        context.emit(
-            frame.line,
-            frame.column,
+            statement_count,
+            limits.max_statements,
+            "Function has",
+            " statements",
+        ),
+        (
             "complexity/max-cyclomatic",
-            format!(
-                "Cyclomatic complexity is {complexity} (max {})",
-                limits.max_complexity
-            ),
-            out,
-        );
-    }
-    let cognitive = compute_cognitive_complexity(frame.body, syntax, frame.bytes);
-    if cognitive > limits.max_cognitive_complexity {
-        context.emit(
-            frame.line,
-            frame.column,
+            complexity,
+            limits.max_complexity,
+            "Cyclomatic complexity is",
+            "",
+        ),
+        (
             "complexity/max-cognitive",
-            format!(
-                "Cognitive complexity is {cognitive} (max {})",
-                limits.max_cognitive_complexity
-            ),
-            out,
-        );
-    }
-    check_nesting_and_params(&frame, context, out);
-}
-
-fn check_nesting_and_params(
-    frame: &FunctionFrame<'_>,
-    context: &RuleContext<'_>,
-    out: &mut Vec<Diagnostic>,
-) {
-    let limits = &context.options.limits;
-    let nesting = max_control_nesting(frame.body, frame.language.syntax(), 0);
-    if nesting > limits.max_nesting {
-        context.emit(
-            frame.line,
-            frame.column,
+            cognitive,
+            limits.max_cognitive_complexity,
+            "Cognitive complexity is",
+            "",
+        ),
+        (
             "complexity/max-nesting",
-            format!(
-                "Control flow nesting depth is {nesting} (max {})",
-                limits.max_nesting
-            ),
-            out,
-        );
-    }
-    let params = count_params(frame.node, frame.language, frame.bytes);
-    if params > limits.max_params {
-        context.emit(
-            frame.line,
-            frame.column,
+            nesting,
+            limits.max_nesting,
+            "Control flow nesting depth is",
+            "",
+        ),
+        (
             "complexity/max-params",
-            format!(
-                "Function has {params} parameters (max {})",
-                limits.max_params
-            ),
-            out,
-        );
+            params,
+            limits.max_params,
+            "Function has",
+            " parameters",
+        ),
+    ];
+    for (rule_id, actual, max, prefix, unit_suffix) in checks {
+        if actual > max {
+            context.emit(
+                line,
+                column,
+                rule_id,
+                format!("{prefix} {actual}{unit_suffix} (max {max})"),
+                out,
+            );
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::engine::Severity;
+use crate::parsers::embedded_scripts::MARKUP_EXTENSIONS;
 use crate::parsers::{code_extensions, is_code_extension};
 
 const TEST_FILE_GLOBS: &[&str] = &[
@@ -10,8 +11,6 @@ const TEST_FILE_GLOBS: &[&str] = &[
     "**/*.spec.*",
     "**/test_*",
 ];
-
-const EMBEDDED_SCRIPT_GLOBS: &[&str] = &["**/*.astro", "**/*.svelte"];
 
 const MARKDOWN_GLOBS: &[&str] = &["**/*.md"];
 
@@ -33,11 +32,15 @@ fn owned_globs(patterns: &[&str]) -> Vec<String> {
     patterns.iter().map(|glob| (*glob).to_string()).collect()
 }
 
-fn code_file_globs() -> Vec<String> {
-    code_extensions()
-        .into_iter()
+fn extension_globs(extensions: &[&str]) -> Vec<String> {
+    extensions
+        .iter()
         .map(|extension| format!("**/*.{extension}"))
         .collect()
+}
+
+fn code_file_globs() -> Vec<String> {
+    extension_globs(&code_extensions())
 }
 
 pub fn default_preset_blocks() -> Vec<PresetBlock> {
@@ -57,7 +60,7 @@ pub fn default_preset_blocks() -> Vec<PresetBlock> {
             check_max_file_lines: None,
         },
         PresetBlock {
-            files: owned_globs(EMBEDDED_SCRIPT_GLOBS),
+            files: extension_globs(MARKUP_EXTENSIONS),
             rules: vec![("hygiene/unused-private-fn", Severity::Off)],
             allow_doc_unicode: None,
             test_scope: None,
