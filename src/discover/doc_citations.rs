@@ -31,8 +31,11 @@ pub struct CitationCheckOutput {
 pub fn run_check_citations(root: &Path, paths: &[PathBuf]) -> io::Result<String> {
     let canonical_root = canonicalize_root(root)?;
     let resolved_inputs = resolve_input_paths(&canonical_root, paths)?;
-    let tracked_files = collect_tracked_files(&canonical_root, &GlobSet::empty())?;
     let markdown_files = collect_markdown_files(&resolved_inputs)?;
+    if markdown_files.is_empty() {
+        return Ok("[]".to_string());
+    }
+    let tracked_files = collect_tracked_files(&canonical_root, &GlobSet::empty())?;
     let mut line_count_cache: HashMap<PathBuf, Option<usize>> = HashMap::new();
     let mut outputs = Vec::new();
     for doc_path in &markdown_files {

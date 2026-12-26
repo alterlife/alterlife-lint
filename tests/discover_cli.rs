@@ -395,23 +395,47 @@ fn checks_external_docs_and_cross_cwd_root_precedence() {
     fs::write(&external_doc, "src/lib.rs:1\n").unwrap();
 
     let from_dot = run_check_citations_json(&repo_dir, &[Path::new(".")], Some(&other_cwd));
-    assert_eq!(from_dot.len(), 2, "{from_dot:?}");
-    assert_eq!(from_dot[0]["doc"], "README.md");
-    assert_eq!(from_dot[1]["doc"], "docs/a.md");
+    let from_dot_docs: Vec<&str> = from_dot
+        .iter()
+        .filter_map(|entry| entry["doc"].as_str())
+        .collect();
+    assert_eq!(from_dot_docs, vec!["README.md", "docs/a.md"]);
 
     let from_readme =
         run_check_citations_json(&repo_dir, &[Path::new("README.md")], Some(&other_cwd));
     assert_eq!(from_readme.len(), 1, "{from_readme:?}");
-    assert_eq!(from_readme[0]["target"], "src/lib.rs");
-    assert_eq!(from_readme[0]["exists"], true);
+    assert_eq!(
+        (
+            from_readme[0]["target"].as_str(),
+            from_readme[0]["exists"].as_bool()
+        ),
+        (Some("src/lib.rs"), Some(true))
+    );
 
     let external = run_check_citations_json(&repo_dir, &[&external_doc], None);
-    assert_eq!(external.len(), 1, "{external:?}");
     assert_eq!(
-        external[0]["doc"],
-        external_doc.to_string_lossy().replace('\\', "/")
+        (
+            external.len(),
+            external[0]["doc"].as_str(),
+            external[0]["in_bounds"].as_bool()
+        ),
+        (
+            1,
+            Some(external_doc.to_string_lossy().replace('\\', "/").as_str()),
+            Some(true)
+        )
     );
-    assert_eq!(external[0]["in_bounds"], true);
+
+    let relative_external =
+        run_check_citations_json(&repo_dir, &[Path::new("external.md")], Some(&other_cwd));
+    assert_eq!(
+        (
+            relative_external.len(),
+            relative_external[0]["doc"].as_str(),
+            relative_external[0]["in_bounds"].as_bool()
+        ),
+        (1, Some("external.md"), Some(true))
+    );
 
     let _ = fs::remove_dir_all(&repo_dir);
     let _ = fs::remove_dir_all(&other_cwd);

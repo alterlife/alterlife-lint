@@ -138,7 +138,7 @@ Prints `[]` with exit code `0` when no symbols match. Exits `2` for a missing or
 
 ### `check-citations`
 
-Extracts `path:line`, `path:start-end`, and `[label](path#Lstart[-Lend])` references from Markdown prose, inline code, and links (skipping frontmatter, code blocks, and URLs), then checks whether each target resolves to a tracked UTF-8 file under `--root` and whether the cited line or range falls within the file's line count.
+Extracts `path:line`, `path:start-end`, and `[label](path#Lstart[-Lend])` references from Markdown prose, inline code, and links (skipping frontmatter, code blocks, and URLs), then checks whether each target resolves to a tracked regular file under `--root` (`exists`) and whether its UTF-8 contents cover the cited line or range (`in_bounds`).
 
 ```sh
 alterlife-lint check-citations --root . docs/ README.md
