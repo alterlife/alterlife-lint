@@ -35,7 +35,7 @@ Back to [README](../README.md) for install, supported languages, native linter e
 
 | Rule | Strict / Standard | Default | In Tests | Summary |
 |---|---|---|---|---|
-| [`naming/vague-function`](rules/naming.md#namingvague-function) | `error` / `warn` | -- | exempt | Flags `handle*`, `process*`, `manage*`, `do_*`, `helper*`, `util*`, and `misc*` functions |
+| [`naming/vague-function`](rules/naming.md#namingvague-function) | `error` / `warn` | -- | exempt | Flags `handle*`, `process*`, `manage*`, `do_*`, `helper*`, `util*`, `misc`, and `misc_*` functions |
 | [`naming/boolean-predicate`](rules/naming.md#namingboolean-predicate) | `error` / `warn` | -- | exempt | Requires predicate prefixes (`is`, `has`, `can`, ...) on boolean-returning functions |
 | [`naming/ticket-test`](rules/naming.md#namingticket-test) | `error` / `warn` | -- | only in tests | Flags test names containing `issue`, `bug`, `pr`, `gh`, `jira`, or `ticket` IDs |
 | [`naming/transition-id`](rules/naming.md#namingtransition-id) | `error` / `error` | -- | enforced | Flags `old_`, `v2_`, `temp_`, `tmp_`, `legacy_`, `compat_`, and `patch_` prefixes |

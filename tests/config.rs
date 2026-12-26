@@ -472,3 +472,45 @@ allow_doc_unicode = true
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn matches_multiline_custom_file_rules_with_accurate_line_and_column() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-multiline");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("notes.txt"),
+        "header\nstart alpha\nbeta end\n",
+    )
+    .unwrap();
+    let config_path = work_dir.join("multiline.toml");
+    fs::write(
+        &config_path,
+        "\
+[[custom_rules]]
+id = \"custom/multiline\"
+match = \"file\"
+severity = \"error\"
+message = \"Split sequence\"
+files = [\"notes.txt\"]
+pattern = \"alpha\\\\nbeta\"
+",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args(["lint", "--format", "json", "--config"])
+        .arg(&config_path)
+        .arg(&work_dir)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = parsed.as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["line"], 2);
+    assert_eq!(entries[0]["column"], 7);
+
+    let _ = fs::remove_dir_all(&work_dir);
+}

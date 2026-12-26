@@ -49,21 +49,11 @@ impl LintReport {
 pub struct LintSession<'a> {
     pub config: &'a LintConfig,
     pub path: &'a Path,
-    resolved: Option<&'a ResolvedFileConfig>,
+    resolved: &'a ResolvedFileConfig,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> LintSession<'a> {
-    #[cfg(test)]
-    pub fn new(config: &'a LintConfig, path: &'a Path) -> Self {
-        Self {
-            config,
-            path,
-            resolved: None,
-            diagnostics: Vec::new(),
-        }
-    }
-
     pub fn with_resolved(
         config: &'a LintConfig,
         path: &'a Path,
@@ -72,20 +62,13 @@ impl<'a> LintSession<'a> {
         Self {
             config,
             path,
-            resolved: Some(resolved),
+            resolved,
             diagnostics: Vec::new(),
         }
     }
 
-    pub fn effective_severity(&self, rule_id: &str) -> Severity {
-        match self.resolved {
-            Some(file_config) => file_config.severity(rule_id),
-            None => self.config.effective_severity(self.path, rule_id),
-        }
-    }
-
     pub fn emit(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
-        let severity = self.effective_severity(rule);
+        let severity = self.resolved.severity(rule);
         if severity == Severity::Off {
             return;
         }

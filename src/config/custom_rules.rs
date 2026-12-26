@@ -39,11 +39,19 @@ impl CompiledCustomRule {
     }
 
     pub fn find_matches(&self, content: &str) -> Vec<(usize, usize)> {
-        let mut hits = Vec::new();
-        for (line_index, line) in content.lines().enumerate() {
-            for found in self.pattern.find_iter(line) {
-                hits.push((line_index + 1, found.start() + 1));
+        let mut line_starts = vec![0usize];
+        for (byte_index, byte) in content.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(byte_index + 1);
             }
+        }
+        let mut hits = Vec::new();
+        for found in self.pattern.find_iter(content) {
+            let line_index = line_starts
+                .partition_point(|&start| start <= found.start())
+                .saturating_sub(1);
+            let line_start = line_starts[line_index];
+            hits.push((line_index + 1, found.start() - line_start + 1));
         }
         hits
     }

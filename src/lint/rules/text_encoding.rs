@@ -81,7 +81,19 @@ pub fn check_file_line_limit(content: &str, session: &mut LintSession<'_>) {
 
 fn is_base_emoji(character: char) -> bool {
     let codepoint = character as u32;
-    matches!(codepoint, 0x2600..=0x27BF | 0x1F300..=0x1FAFF)
+    matches!(
+        codepoint,
+        0x2600..=0x27BF
+            | 0x1F300..=0x1F3FA
+            | 0x1F400..=0x1F6FF
+            | 0x1F780..=0x1F7FF
+            | 0x1F900..=0x1F9FF
+            | 0x1FA70..=0x1FAFF
+    )
+}
+
+fn is_skin_tone_modifier(character: char) -> bool {
+    matches!(character as u32, 0x1F3FB..=0x1F3FF)
 }
 
 fn is_regional_indicator(character: char) -> bool {
@@ -102,7 +114,13 @@ fn emoji_atom_len(chars: &[(usize, char)], start: usize) -> usize {
     if is_base_emoji(first) {
         let mut len = 1;
         if chars
-            .get(start + 1)
+            .get(start + len)
+            .is_some_and(|&(_, next)| is_skin_tone_modifier(next))
+        {
+            len += 1;
+        }
+        if chars
+            .get(start + len)
             .is_some_and(|&(_, next)| next == '\u{FE0F}')
         {
             len += 1;
@@ -162,6 +180,9 @@ fn consume_emoji_sequence(chars: &[(usize, char)], start: usize) -> usize {
 }
 
 fn find_disallowed_char(line: &str, allow_doc_unicode: bool) -> Option<(usize, char)> {
+    if line.is_ascii() {
+        return None;
+    }
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let mut offset = 0;
     while let Some(&(column_index, character)) = chars.get(offset) {
@@ -254,7 +275,7 @@ mod tests {
         let mut emoji_out = Vec::new();
         ASCII_RULE.on_event(
             LintEvent::File(FileEvent {
-                content: "let badge = \"\u{1F680} \u{2705} \u{1F1EE}\u{1F1F3} \u{1F469}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3} \u{2764}\u{FE0F}\";\n",
+                content: "let badge = \"\u{1F680} \u{2705} \u{1F1EE}\u{1F1F3} \u{1F469}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3} \u{2764}\u{FE0F} \u{1F44D}\u{1F3FD}\";\n",
                 path: Path::new("demo.rs"),
             }),
             &rs_context,
@@ -269,6 +290,10 @@ mod tests {
             "a\u{20E3}b\n",
             "a\u{1F1EE}b\n",
             "\u{1F680}\u{200D}x\n",
+            "\u{1F3FB}\n",
+            "\u{1F700}\n",
+            "\u{1F800}\n",
+            "\u{1FA00}\n",
         ] {
             let mut rejected = Vec::new();
             ASCII_RULE.on_event(
@@ -287,7 +312,8 @@ mod tests {
     fn errors_in_strict_and_warns_in_standard_when_active_lines_exceed_limit() {
         let mut config = LintConfig::default();
         config.limits.max_file_lines = 3;
-        let mut session = LintSession::new(&config, Path::new("demo.rs"));
+        let resolved = config.resolve_for_path(Path::new("demo.rs"), "rs");
+        let mut session = LintSession::with_resolved(&config, Path::new("demo.rs"), &resolved);
         check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut session);
         assert_eq!(session.diagnostics.len(), 1);
         assert_eq!(session.diagnostics[0].rule, "text/max-file-lines");
@@ -296,7 +322,9 @@ mod tests {
         config
             .rules
             .insert("text/max-file-lines".to_string(), Severity::Warn);
-        let mut standard_session = LintSession::new(&config, Path::new("demo.rs"));
+        let warn_resolved = config.resolve_for_path(Path::new("demo.rs"), "rs");
+        let mut standard_session =
+            LintSession::with_resolved(&config, Path::new("demo.rs"), &warn_resolved);
         check_file_line_limit("one\n\ntwo\nthree\nfour\n", &mut standard_session);
         assert_eq!(standard_session.diagnostics[0].severity, Severity::Warn);
     }

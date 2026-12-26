@@ -3,7 +3,7 @@ use tree_sitter::Node;
 use crate::lint::{AstContext, LintSession, SourcePos};
 use crate::parsers::{Analyzer, SyntaxKinds};
 
-/// Measures function body lines, statements, cyclomatic complexity, nesting, parameters, and returns.
+/// Measures function body lines, statements, cyclomatic and cognitive complexity, nesting, and parameters.
 pub fn check_function_limits(
     node: Node<'_>,
     ast_ctx: &AstContext<'_>,
@@ -381,7 +381,8 @@ mod tests {
         let root = tree.root_node();
         let fn_node = find_first_fn(root, analyzer.syntax()).unwrap();
         let config = LintConfig::default();
-        let mut session = LintSession::new(&config, Path::new("demo.rs"));
+        let resolved = config.resolve_for_path(Path::new("demo.rs"), "rs");
+        let mut session = LintSession::with_resolved(&config, Path::new("demo.rs"), &resolved);
         let ast_ctx = AstContext {
             analyzer,
             bytes: source.as_bytes(),

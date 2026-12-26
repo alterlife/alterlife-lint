@@ -7,7 +7,7 @@ Back to [README](../../README.md) | [All rules](../rules.md)
 `Strict: error` | `Standard: error` | `Tests: enforced`
 
 ### What it does
-Checks every UTF-8 line for non-ASCII characters. Outside Markdown, it allows ASCII plus emoji/symbol/dingbat blocks (`U+2600..=U+27BF`, `U+1F300..=U+1FAFF`), paired flag indicators (`U+1F1E6..=U+1F1FF`), and `U+FE0F`, `U+200D`, and `U+20E3` only inside valid emoji sequences. Files with `allow_doc_unicode = true` (default for `**/*.md`) also allow arrows, box-drawing, block elements, geometric shapes, and Braille.
+Checks every UTF-8 line for non-ASCII characters. Outside Markdown, it allows ASCII plus emoji/symbol/dingbat blocks (`U+2600..=U+27BF`, `U+1F300..=U+1F3FA`, `U+1F400..=U+1F6FF`, `U+1F780..=U+1F7FF`, `U+1F900..=U+1F9FF`, `U+1FA70..=U+1FAFF`), paired flag indicators (`U+1F1E6..=U+1F1FF`), skin-tone modifiers (`U+1F3FB..=U+1F3FF`) after an emoji base, and `U+FE0F`, `U+200D`, and `U+20E3` only inside emoji sequences. Non-emoji blocks such as Alchemical (`U+1F700..=U+1F77F`), Supplemental Arrows-C (`U+1F800..=U+1F8FF`), and Chess (`U+1FA00..=U+1FA6F`) are rejected. Files with `allow_doc_unicode = true` (default for `**/*.md`) also allow arrows, box-drawing, block elements, geometric shapes, and Braille.
 
 ### Why is this bad?
 Smart quotes, em-dashes, and zero-width characters enter from copy-paste or editors, break byte-index slicing in string code, and produce lookalike identifiers or hidden diff changes.

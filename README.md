@@ -18,7 +18,7 @@ See [docs/rules.md](docs/rules.md) for the rule list and defaults.
 | Python | `.py` | `python` | Tree-sitter Python AST. `tmp_path` is exempt from naming checks in tests. |
 | Astro | `.astro` | -- (embedded) | Extracts `---` frontmatter and executable `<script>` tags as TypeScript with original line offsets. `hygiene/unused-private-fn` is off by default. |
 | Svelte | `.svelte` | -- (embedded) | Extracts executable `<script>` tags (JS by default, TS for `lang="ts"`) with original line offsets. `hygiene/unused-private-fn` is off by default. |
-| Markdown | `.md` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). Enables `allow_doc_unicode` for arrows, box-drawing, block elements, geometric shapes, and Braille. |
+| Markdown | `.md` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). Emoji sequences are allowed globally; `allow_doc_unicode` adds arrows, box-drawing, block elements, geometric shapes, and Braille. |
 | Config / Style | `.json`, `.yml`, `.yaml`, `.toml`, `.css` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). |
 
 Custom extensions can be mapped to an AST parser with `[[config]]` and `parser = "<name>"`.
@@ -54,7 +54,7 @@ cargo install --git https://github.com/alterlife/alterlife-lint
 
 ### `lint`
 
-`--profile strict` is the default (`error` on all rules). `--profile standard` downgrades quality, complexity, naming, and hygiene rules to `warn`.
+`--profile strict` is the default (`error` on all rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/ascii`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`.
 
 ```sh
 alterlife-lint lint .
@@ -148,7 +148,7 @@ pattern = "forbidden_marker"
 Precedence order (later entries win):
 1. `extends` (`preset:core`, `preset:strict`, or local TOML files; diamond graphs load each file once, and `[limits]` merges per field)
 2. `profile` (fills only non-explicit rules)
-3. Default preset blocks (`.md` Unicode, `.astro`/`.svelte` embedded scripts, test paths)
+3. Default preset blocks (`CODE_FILE_GLOBS` for `text/max-file-lines`, `.md` Unicode, `.astro`/`.svelte` embedded scripts, test paths)
 4. Explicit top-level `[rules]` entries
 5. User `[[config]]` blocks in file order
 

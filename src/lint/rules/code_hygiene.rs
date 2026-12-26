@@ -189,8 +189,11 @@ mod tests {
 ";
         let tree = parse_source(&PYTHON, source).unwrap();
         let config = LintConfig::default();
-        let mut prod = LintSession::new(&config, Path::new("app.py"));
-        let mut test_session = LintSession::new(&config, Path::new("tests/test_app.py"));
+        let prod_resolved = config.resolve_for_path(Path::new("app.py"), "py");
+        let test_resolved = config.resolve_for_path(Path::new("tests/test_app.py"), "py");
+        let mut prod = LintSession::with_resolved(&config, Path::new("app.py"), &prod_resolved);
+        let mut test_session =
+            LintSession::with_resolved(&config, Path::new("tests/test_app.py"), &test_resolved);
         let prod_ctx = AstContext {
             analyzer: &PYTHON,
             bytes: source.as_bytes(),

@@ -212,10 +212,6 @@ impl LintConfig {
             .iter()
             .any(|rule| rule.severity != Severity::Off && rule.matches_key(match_key))
     }
-
-    pub fn effective_severity(&self, path: &Path, rule_id: &str) -> Severity {
-        self.resolve_for_path(path, "").severity(rule_id)
-    }
 }
 
 struct BlockEvalState {

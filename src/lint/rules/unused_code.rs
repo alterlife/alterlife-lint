@@ -65,7 +65,8 @@ mod tests {
     ) -> Vec<String> {
         let tree = parse_source(analyzer, source).unwrap();
         let config = LintConfig::default();
-        let mut session = LintSession::new(&config, Path::new(path));
+        let resolved = config.resolve_for_path(Path::new(path), "");
+        let mut session = LintSession::with_resolved(&config, Path::new(path), &resolved);
         let ast_ctx = AstContext {
             analyzer,
             bytes: source.as_bytes(),

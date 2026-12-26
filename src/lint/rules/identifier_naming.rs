@@ -347,7 +347,12 @@ mod tests {
         let config = LintConfig::default();
         let rs_source = "fn run(items: &[i32]) { let _ = items.iter().map(|diag| diag); let _ = items.iter().map(|a| a); let _ = items.iter().map(|mut c| c); let _ = items.iter().map(|&z| z); let _ = items.iter().map(|ref k| k); let _ = items.iter().map(|typed: A| typed); let _ = [(1, 2)].iter().map(|(x, _)| x); }\n";
         let rs_tree = parse_source(&RUST, rs_source).unwrap();
-        let mut rs_session = LintSession::new(&config, std::path::Path::new("tests/sample.rs"));
+        let rs_resolved = config.resolve_for_path(std::path::Path::new("tests/sample.rs"), "rs");
+        let mut rs_session = LintSession::with_resolved(
+            &config,
+            std::path::Path::new("tests/sample.rs"),
+            &rs_resolved,
+        );
         let rs_context = AstContext {
             analyzer: &RUST,
             bytes: rs_source.as_bytes(),
@@ -399,9 +404,16 @@ mod tests {
         let config = LintConfig::default();
         let py_source = "def test_case(tmp_path):\n    cfg = tmp_path\n    return cfg\n";
         let py_tree = parse_source(&PYTHON, py_source).unwrap();
-        let mut py_test_session =
-            LintSession::new(&config, std::path::Path::new("tests/test_case.py"));
-        let mut py_prod_session = LintSession::new(&config, std::path::Path::new("app.py"));
+        let py_test_resolved =
+            config.resolve_for_path(std::path::Path::new("tests/test_case.py"), "py");
+        let py_prod_resolved = config.resolve_for_path(std::path::Path::new("app.py"), "py");
+        let mut py_test_session = LintSession::with_resolved(
+            &config,
+            std::path::Path::new("tests/test_case.py"),
+            &py_test_resolved,
+        );
+        let mut py_prod_session =
+            LintSession::with_resolved(&config, std::path::Path::new("app.py"), &py_prod_resolved);
         let py_test_context = AstContext {
             analyzer: &PYTHON,
             bytes: py_source.as_bytes(),

@@ -9,7 +9,7 @@ Exact word and prefix lists live in [identifier_naming.rs](../../src/lint/rules/
 `Strict: error` | `Standard: warn` | `Tests: exempt`
 
 ### What it does
-Flags function names using generic filler verbs (`handle*`, `process*`, `manage*`, `do_*` / `doX*`, `helper*`, `util*`, `misc*`) unless listed in `[naming].allow_functions`.
+Flags function names using generic filler verbs (`handle*`, `process*`, `manage*`, `do_*` / `doX*`, `helper*`, `util*`, `misc`, `misc_*`) unless listed in `[naming].allow_functions`.
 
 ### Why is this bad?
 Call sites such as `processUser(user)` or `handleRequest(request)` do not convey what mutates or returns, forcing readers to inspect the body.
@@ -52,7 +52,7 @@ fn has_admin_access(role: Role) -> bool { role == Role::Admin }
 `Strict: error` | `Standard: warn` | `Tests: only in tests`
 
 ### What it does
-Flags test function names containing issue, bug, PR, or ticket IDs (such as `test_issue_123`, `bug_42`, `pr_7`).
+Flags test function names containing `issue`, `bug`, `pr`, `gh`, `jira`, or `ticket` IDs (such as `test_issue_123`, `bug_42`, `pr_7`).
 
 ### Why is this bad?
 When the test fails later, the name identifies when a bug was reported rather than which behavior broke.
