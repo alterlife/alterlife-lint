@@ -3,46 +3,79 @@ use std::collections::HashSet;
 use tree_sitter::Node;
 
 use crate::lint::ref_scan::visit_ref_idents;
-use crate::lint::{AstContext, LintSession, SourcePos};
+use crate::lint::rule_registry::{
+    Diagnostic, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions, TestScope,
+};
+use crate::parsers::Analyzer;
 
-/// Checks a standalone source file for unused file-private functions.
-pub fn check_unused_private_fns(
-    root: Node<'_>,
-    ast_ctx: &AstContext<'_>,
-    session: &mut LintSession<'_>,
-) {
-    if ast_ctx.in_tests {
-        return;
+const UNUSED_PRIVATE_FN_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
+    "hygiene/unused-private-fn",
+    Severity::Error,
+    Severity::Warn,
+    TestScope::Skipped,
+)];
+
+pub struct UnusedPrivateFnRule;
+
+impl Rule for UnusedPrivateFnRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        UNUSED_PRIVATE_FN_DESCRIPTORS
     }
-    let priv_fns = ast_ctx
-        .analyzer
-        .collect_private_functions(root, ast_ctx.bytes);
+
+    fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            unit_exit: true,
+            ..Subscriptions::none()
+        }
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        let LintEvent::UnitExit(unit_event) = event else {
+            return;
+        };
+        check_unused_private_fns(unit_event, context, out);
+    }
+}
+
+fn check_unused_private_fns(
+    unit_event: crate::lint::rule_registry::UnitEvent<'_>,
+    context: &RuleContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let Some(analyzer) = context.analyzer else {
+        return;
+    };
+    let priv_fns = analyzer.collect_private_functions(unit_event.root, unit_event.bytes);
     if priv_fns.is_empty() {
         return;
     }
     let mut references = HashSet::new();
-    collect_value_refs(root, ast_ctx, &mut references);
+    collect_value_refs(unit_event.root, analyzer, unit_event.bytes, &mut references);
     for fn_site in &priv_fns {
         if !references.contains(&fn_site.name) {
-            session.emit(
-                SourcePos {
-                    line: fn_site.line + ast_ctx.line_offset,
-                    column: fn_site.column,
-                },
+            context.emit(
+                fn_site.line + unit_event.line_offset,
+                fn_site.column,
                 "hygiene/unused-private-fn",
                 format!("Private function '{}' is never referenced", fn_site.name),
+                out,
             );
         }
     }
 }
 
-fn collect_value_refs(node: Node<'_>, ast_ctx: &AstContext<'_>, references: &mut HashSet<String>) {
-    visit_ref_idents(node, ast_ctx, |name| {
+fn collect_value_refs(
+    node: Node<'_>,
+    analyzer: &dyn Analyzer,
+    bytes: &[u8],
+    references: &mut HashSet<String>,
+) {
+    visit_ref_idents(node, analyzer, bytes, |name| {
         references.insert(name.to_string());
     });
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_value_refs(child, ast_ctx, references);
+        collect_value_refs(child, analyzer, bytes, references);
     }
 }
 
@@ -50,11 +83,11 @@ fn collect_value_refs(node: Node<'_>, ast_ctx: &AstContext<'_>, references: &mut
 mod tests {
     use std::path::Path;
 
-    use crate::config::LintConfig;
+    use crate::lint::rule_registry::{Profile, RuleCatalog, RuleOptions, UnitEvent};
     use crate::parsers::ecmascript::TYPESCRIPT;
+    use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;
     use crate::parsers::rust::RUST;
-    use crate::parsers::{parse_source, Analyzer};
 
     use super::*;
 
@@ -64,19 +97,23 @@ mod tests {
         source: &str,
     ) -> Vec<String> {
         let tree = parse_source(analyzer, source).unwrap();
-        let config = LintConfig::default();
-        let resolved = config.resolve_for_path(Path::new(path), "");
-        let mut session = LintSession::with_resolved(&config, Path::new(path), &resolved);
-        let ast_ctx = AstContext {
-            analyzer,
-            bytes: source.as_bytes(),
-            line_offset: 0,
-            in_tests: false,
-        };
-        check_unused_private_fns(tree.root_node(), &ast_ctx, &mut session);
-        session
-            .diagnostics
-            .into_iter()
+        let builtin: Vec<Box<dyn Rule>> = vec![Box::new(UnusedPrivateFnRule)];
+        let catalog = RuleCatalog::from_rules(&builtin);
+        let rules = catalog.default_rules(Profile::Strict);
+        let options = RuleOptions::default();
+        let context =
+            RuleContext::for_test(Path::new(path), Some(analyzer), &options, &rules, &catalog);
+        let mut out = Vec::new();
+        UnusedPrivateFnRule.on_event(
+            LintEvent::UnitExit(UnitEvent {
+                root: tree.root_node(),
+                bytes: source.as_bytes(),
+                line_offset: 0,
+            }),
+            &context,
+            &mut out,
+        );
+        out.into_iter()
             .map(|diagnostic| diagnostic.message)
             .collect()
     }

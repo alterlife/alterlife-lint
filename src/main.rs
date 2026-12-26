@@ -3,7 +3,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::config::Profile;
+use crate::config::LintConfig;
+use crate::file_discovery::collect_target_files;
+use crate::lint::rule_registry::{Profile, Rule, RuleCatalog, RuleRegistry};
 
 mod config;
 mod discover;
@@ -88,13 +90,31 @@ fn run_lint_command(
     profile: Option<Profile>,
     paths: &[PathBuf],
 ) -> ExitCode {
-    match lint::run_lint(paths, config_path, profile) {
+    match execute_lint(paths, config_path, profile) {
         Ok(report) => print_lint_report(format, &report),
         Err(error) => {
             eprintln!("Error running lint: {error}");
             ExitCode::from(2)
         }
     }
+}
+
+fn execute_lint(
+    paths: &[PathBuf],
+    config_path: Option<&Path>,
+    profile: Option<Profile>,
+) -> std::io::Result<lint::LintReport> {
+    let builtin_rules = lint::rules::builtin_rules();
+    let catalog = RuleCatalog::from_rules(&builtin_rules);
+    let mut config = LintConfig::load(config_path, profile, paths, &catalog)?;
+    let files = collect_target_files(paths, &config.excludes, config.base_dir.as_deref())?;
+    let custom_rules: Vec<Box<dyn Rule>> = config
+        .take_custom_rules()
+        .into_iter()
+        .map(|rule| Box::new(rule) as Box<dyn Rule>)
+        .collect();
+    let registry = RuleRegistry::new(catalog, builtin_rules, custom_rules);
+    lint::run_lint(&files, &registry, &config)
 }
 
 fn print_lint_report(format: LintFormat, report: &lint::LintReport) -> ExitCode {

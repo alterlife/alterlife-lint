@@ -6,98 +6,175 @@ use super::naming_terms::{
     VAGUE_FUNCTION_EXACT, VAGUE_FUNCTION_PREFIXES, VAGUE_IDENTIFIERS,
 };
 use crate::lint::bool_return::has_inferred_boolean_return;
-use crate::lint::{AstContext, LintSession, SourcePos};
+use crate::lint::rule_registry::{
+    Diagnostic, LintEvent, NodeEvent, NodeSelector, Rule, RuleContext, RuleDescriptor, Severity,
+    Subscriptions, TestScope,
+};
 use crate::parsers::Analyzer;
 
-pub fn check_function_name(
-    node: Node<'_>,
-    ast_ctx: &AstContext<'_>,
-    session: &mut LintSession<'_>,
-) {
-    let Some(name_node) = ast_ctx.analyzer.resolve_function_name(node) else {
-        return;
-    };
-    let Ok(name) = name_node.utf8_text(ast_ctx.bytes) else {
-        return;
-    };
-    if is_function_allowlisted(name, session) {
-        return;
-    }
-    if ast_ctx.in_tests {
-        check_test_function_name(name_node, name, ast_ctx, session);
-        return;
-    }
-    emit_function_name_warnings(node, name_node, ast_ctx, session);
-}
-
-fn check_test_function_name(
-    name_node: Node<'_>,
-    name: &str,
-    ast_ctx: &AstContext<'_>,
-    session: &mut LintSession<'_>,
-) {
-    if !is_ticket_test_name(name) {
-        return;
-    }
-    let position = SourcePos {
-        line: name_node.start_position().row + 1 + ast_ctx.line_offset,
-        column: name_node.start_position().column + 1,
-    };
-    session.emit(
-        position,
+const FUNCTION_NAMING_DESCRIPTORS: &[RuleDescriptor] = &[
+    RuleDescriptor::builtin(
+        "naming/vague-function",
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Skipped,
+    ),
+    RuleDescriptor::builtin(
+        "naming/boolean-predicate",
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Skipped,
+    ),
+    RuleDescriptor::builtin(
         "naming/ticket-test",
-        format!("Test function '{name}' references a ticket/issue instead of behavior"),
-    );
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Only,
+    ),
+];
+
+const BINDING_NAMING_DESCRIPTORS: &[RuleDescriptor] = &[
+    RuleDescriptor::builtin(
+        "naming/transition-id",
+        Severity::Error,
+        Severity::Error,
+        TestScope::Enforced,
+    ),
+    RuleDescriptor::builtin(
+        "naming/gof-pattern",
+        Severity::Error,
+        Severity::Error,
+        TestScope::Enforced,
+    ),
+    RuleDescriptor::builtin(
+        "naming/vague-id",
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Enforced,
+    ),
+    RuleDescriptor::builtin(
+        "naming/abbreviated-id",
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Enforced,
+    ),
+    RuleDescriptor::builtin(
+        "naming/single-letter-id",
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Enforced,
+    ),
+];
+
+const FUNCTION_NODES: &[NodeSelector] = &[NodeSelector::Function];
+const BINDING_NODES: &[NodeSelector] = &[NodeSelector::BindingIdentifier];
+
+pub struct FunctionNamingRule;
+
+impl Rule for FunctionNamingRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        FUNCTION_NAMING_DESCRIPTORS
+    }
+
+    fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            node_enter: FUNCTION_NODES,
+            ..Subscriptions::none()
+        }
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        let LintEvent::NodeEnter(node_event) = event else {
+            return;
+        };
+        check_function_name(node_event, context, out);
+    }
 }
 
-fn is_function_allowlisted(name: &str, session: &LintSession<'_>) -> bool {
-    session
-        .config
+pub struct BindingNamingRule;
+
+impl Rule for BindingNamingRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        BINDING_NAMING_DESCRIPTORS
+    }
+
+    fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            node_enter: BINDING_NODES,
+            ..Subscriptions::none()
+        }
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        let LintEvent::NodeEnter(node_event) = event else {
+            return;
+        };
+        check_binding_identifier(node_event, context, out);
+    }
+}
+
+fn check_function_name(
+    node_event: NodeEvent<'_>,
+    context: &RuleContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let Some(analyzer) = context.analyzer else {
+        return;
+    };
+    let Some(name_node) = analyzer.resolve_function_name(node_event.node) else {
+        return;
+    };
+    let Ok(name) = name_node.utf8_text(node_event.bytes) else {
+        return;
+    };
+    if context
+        .options
         .naming
         .allow_functions
         .iter()
         .any(|allowed| allowed == name)
-}
-
-fn emit_function_name_warnings(
-    node: Node<'_>,
-    name_node: Node<'_>,
-    ast_ctx: &AstContext<'_>,
-    session: &mut LintSession<'_>,
-) {
-    let Ok(name) = name_node.utf8_text(ast_ctx.bytes) else {
+    {
         return;
-    };
-    let position = SourcePos {
-        line: name_node.start_position().row + 1 + ast_ctx.line_offset,
-        column: name_node.start_position().column + 1,
-    };
-    if is_vague_function_name(name) {
-        session.emit(
-            position,
-            "naming/vague-function",
-            format!("Function name '{name}' uses generic filler instead of domain action"),
+    }
+    let line = name_node.start_position().row + 1 + node_event.line_offset;
+    let column = name_node.start_position().column + 1;
+    if is_ticket_test_name(name) {
+        context.emit(
+            line,
+            column,
+            "naming/ticket-test",
+            format!("Test function '{name}' references a ticket/issue instead of behavior"),
+            out,
         );
     }
-    let is_bool = ast_ctx.analyzer.has_boolean_return(node, ast_ctx.bytes)
-        || has_inferred_boolean_return(node, ast_ctx);
+    if is_vague_function_name(name) {
+        context.emit(
+            line,
+            column,
+            "naming/vague-function",
+            format!("Function name '{name}' uses generic filler instead of domain action"),
+            out,
+        );
+    }
+    let is_bool = analyzer.has_boolean_return(node_event.node, node_event.bytes)
+        || has_inferred_boolean_return(node_event.node, analyzer, node_event.bytes);
     if is_bool && !is_predicate_name(name) {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "naming/boolean-predicate",
             format!("Boolean function '{name}' must read as a predicate (is/has/can/should/...)"),
+            out,
         );
     }
 }
 
 fn is_vague_function_name(name: &str) -> bool {
     let clean = name.trim_start_matches('_');
-    if VAGUE_FUNCTION_EXACT.contains(&clean) {
-        return true;
-    }
-    if VAGUE_FUNCTION_PREFIXES
-        .iter()
-        .any(|prefix| clean.starts_with(prefix))
+    if VAGUE_FUNCTION_EXACT.contains(&clean)
+        || VAGUE_FUNCTION_PREFIXES
+            .iter()
+            .any(|prefix| clean.starts_with(prefix))
     {
         return true;
     }
@@ -119,86 +196,100 @@ fn is_predicate_name(name: &str) -> bool {
     })
 }
 
-pub fn check_binding_identifier(
-    node: Node<'_>,
-    ast_ctx: &AstContext<'_>,
-    position: SourcePos,
-    session: &mut LintSession<'_>,
+fn check_binding_identifier(
+    node_event: NodeEvent<'_>,
+    context: &RuleContext<'_>,
+    out: &mut Vec<Diagnostic>,
 ) {
-    let Ok(name) = node.utf8_text(ast_ctx.bytes) else {
+    let Some(analyzer) = context.analyzer else {
         return;
     };
-    if session
-        .config
+    let Ok(name) = node_event.node.utf8_text(node_event.bytes) else {
+        return;
+    };
+    if context
+        .options
         .naming
         .allow_identifiers
         .iter()
         .any(|allowed| allowed == name)
+        || (context.in_tests && analyzer.allowed_test_identifiers().contains(&name))
     {
         return;
     }
-
-    if ast_ctx.in_tests && ast_ctx.analyzer.allowed_test_identifiers().contains(&name) {
-        return;
-    }
+    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
+    let column = node_event.node.start_position().column + 1;
     if is_transition_name(name) {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "naming/transition-id",
             format!("Identifier '{name}' contains a transition/patch marker"),
+            out,
         );
     }
     if is_banned_gof_suffix(name) {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "naming/gof-pattern",
             format!("Identifier '{name}' uses banned GoF pattern suffix"),
+            out,
         );
     }
-    check_identifier_hygiene(node, name, ast_ctx, session);
+    check_identifier_hygiene(node_event, name, context, out);
 }
 
 fn check_identifier_hygiene(
-    node: Node<'_>,
+    node_event: NodeEvent<'_>,
     name: &str,
-    ast_ctx: &AstContext<'_>,
-    session: &mut LintSession<'_>,
+    context: &RuleContext<'_>,
+    out: &mut Vec<Diagnostic>,
 ) {
-    let position = SourcePos {
-        line: node.start_position().row + 1 + ast_ctx.line_offset,
-        column: node.start_position().column + 1,
+    let Some(analyzer) = context.analyzer else {
+        return;
     };
+    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
+    let column = node_event.node.start_position().column + 1;
     if VAGUE_IDENTIFIERS.contains(&name) {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "naming/vague-id",
             format!("Vague identifier name '{name}'"),
+            out,
         );
     }
     if ABBREVIATED_IDENTIFIERS.contains(&name) {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "naming/abbreviated-id",
             format!("Abbreviated identifier '{name}' is unclear out of context; spell out the full word or allowlist a repo convention"),
+            out,
         );
     }
     if name.len() != 1 || ALLOWED_SINGLE_LETTER_IDS.contains(&name) {
         return;
     }
     if LOOP_REVIEW_SINGLE_LETTER_IDS.contains(&name)
-        && is_loop_header_variable(node, ast_ctx.analyzer)
+        && is_loop_header_variable(node_event.node, analyzer)
     {
-        session.emit_review(
-            position,
+        context.emit_review(
+            line,
+            column,
             "naming/single-letter-id",
             format!("Loop variable '{name}' is short; confirm it is clear in context or spell out what it represents"),
+            out,
         );
         return;
     }
-    session.emit(
-        position,
+    context.emit(
+        line,
+        column,
         "naming/single-letter-id",
         format!("Single-letter identifier '{name}'"),
+        out,
     );
 }
 
@@ -230,19 +321,6 @@ fn is_loop_header_variable(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
         child = parent;
     }
     false
-}
-
-pub fn is_binding_identifier_node(node: Node<'_>, analyzer: &dyn Analyzer) -> bool {
-    if !matches!(
-        node.kind(),
-        "identifier" | "property_identifier" | "type_identifier"
-    ) {
-        return false;
-    }
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    analyzer.is_binding_identifier(node, parent)
 }
 
 fn is_ticket_test_name(name: &str) -> bool {
@@ -281,11 +359,54 @@ fn starts_with_optional_sep_digit(tail: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::config::LintConfig;
+    use std::path::Path;
+
+    use crate::lint::rule_registry::{Profile, RuleCatalog, RuleOptions};
     use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;
     use crate::parsers::rust::RUST;
+
+    use super::*;
+
+    fn test_catalog() -> RuleCatalog {
+        let builtin: Vec<Box<dyn Rule>> =
+            vec![Box::new(FunctionNamingRule), Box::new(BindingNamingRule)];
+        RuleCatalog::from_rules(&builtin)
+    }
+
+    fn run_binding_checks(
+        analyzer: &'static dyn Analyzer,
+        path: &str,
+        source: &str,
+        in_tests: bool,
+    ) -> Vec<Diagnostic> {
+        let tree = parse_source(analyzer, source).unwrap();
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let options = RuleOptions::default();
+        let context =
+            RuleContext::for_test(Path::new(path), Some(analyzer), &options, &rules, &catalog)
+                .with_tests(in_tests);
+        let mut out = Vec::new();
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            if analyzer.is_binding_identifier_node(node) {
+                BindingNamingRule.on_event(
+                    LintEvent::NodeEnter(NodeEvent {
+                        selector: NodeSelector::BindingIdentifier,
+                        node,
+                        bytes: source.as_bytes(),
+                        line_offset: 0,
+                    }),
+                    &context,
+                    &mut out,
+                );
+            }
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        out
+    }
 
     #[test]
     fn checks_predicate_word_boundaries_vague_verbs_and_banned_names() {
@@ -314,50 +435,23 @@ mod tests {
 
     #[test]
     fn flags_abbreviations_single_letters_and_rust_closures() {
-        let config = LintConfig::default();
         let rs_source = "fn run(items: &[i32]) { let _ = items.iter().map(|diag| diag); let _ = items.iter().map(|a| a); let _ = items.iter().map(|mut c| c); let _ = items.iter().map(|&z| z); let _ = items.iter().map(|ref k| k); let _ = items.iter().map(|typed: A| typed); let _ = [(1, 2)].iter().map(|(x, _)| x); }\n";
-        let rs_tree = parse_source(&RUST, rs_source).unwrap();
-        let rs_resolved = config.resolve_for_path(std::path::Path::new("tests/sample.rs"), "rs");
-        let mut rs_session = LintSession::with_resolved(
-            &config,
-            std::path::Path::new("tests/sample.rs"),
-            &rs_resolved,
-        );
-        let rs_context = AstContext {
-            analyzer: &RUST,
-            bytes: rs_source.as_bytes(),
-            line_offset: 0,
-            in_tests: true,
-        };
-        let mut stack = vec![rs_tree.root_node()];
-        while let Some(node) = stack.pop() {
-            if is_binding_identifier_node(node, &RUST) {
-                let position = SourcePos {
-                    line: node.start_position().row + 1,
-                    column: node.start_position().column + 1,
-                };
-                check_binding_identifier(node, &rs_context, position, &mut rs_session);
-            }
-            let mut cursor = node.walk();
-            stack.extend(node.children(&mut cursor));
-        }
-        let rs_rules: Vec<(&str, String)> = rs_session
-            .diagnostics
-            .iter()
-            .map(|diagnostic| (diagnostic.rule.as_str(), diagnostic.message.clone()))
-            .collect();
+        let rs_rules: Vec<(String, String)> =
+            run_binding_checks(&RUST, "tests/sample.rs", rs_source, true)
+                .into_iter()
+                .map(|diagnostic| (diagnostic.rule, diagnostic.message))
+                .collect();
         assert!(
-            rs_rules
-                .iter()
-                .any(|(rule, message)| *rule == "naming/abbreviated-id"
-                    && message.contains("'diag'")),
+            rs_rules.iter().any(
+                |(rule, message)| rule == "naming/abbreviated-id" && message.contains("'diag'")
+            ),
             "{rs_rules:?}"
         );
         for single in ["'a'", "'c'", "'x'", "'z'", "'k'"] {
             assert!(
                 rs_rules
                     .iter()
-                    .any(|(rule, message)| *rule == "naming/single-letter-id"
+                    .any(|(rule, message)| rule == "naming/single-letter-id"
                         && message.contains(single)),
                 "missing {single}: {rs_rules:?}"
             );
@@ -367,52 +461,16 @@ mod tests {
 
     #[test]
     fn exempts_tmp_path_only_in_tests_and_flags_abbreviations_in_tests() {
-        let config = LintConfig::default();
         let py_source = "def test_case(tmp_path):\n    cfg = tmp_path\n    return cfg\n";
-        let py_tree = parse_source(&PYTHON, py_source).unwrap();
-        let py_test_resolved =
-            config.resolve_for_path(std::path::Path::new("tests/test_case.py"), "py");
-        let py_prod_resolved = config.resolve_for_path(std::path::Path::new("app.py"), "py");
-        let mut py_test_session = LintSession::with_resolved(
-            &config,
-            std::path::Path::new("tests/test_case.py"),
-            &py_test_resolved,
-        );
-        let mut py_prod_session =
-            LintSession::with_resolved(&config, std::path::Path::new("app.py"), &py_prod_resolved);
-        let py_test_context = AstContext {
-            analyzer: &PYTHON,
-            bytes: py_source.as_bytes(),
-            line_offset: 0,
-            in_tests: true,
-        };
-        let py_prod_context = AstContext {
-            in_tests: false,
-            ..py_test_context
-        };
-        let mut py_stack = vec![py_tree.root_node()];
-        while let Some(node) = py_stack.pop() {
-            if is_binding_identifier_node(node, &PYTHON) {
-                let position = SourcePos {
-                    line: node.start_position().row + 1,
-                    column: node.start_position().column + 1,
-                };
-                check_binding_identifier(node, &py_test_context, position, &mut py_test_session);
-                check_binding_identifier(node, &py_prod_context, position, &mut py_prod_session);
-            }
-            let mut cursor = node.walk();
-            py_stack.extend(node.children(&mut cursor));
-        }
-        assert!(!py_test_session
-            .diagnostics
+        let py_test_hits = run_binding_checks(&PYTHON, "tests/test_case.py", py_source, true);
+        let py_prod_hits = run_binding_checks(&PYTHON, "app.py", py_source, false);
+        assert!(!py_test_hits
             .iter()
             .any(|diagnostic| diagnostic.message.contains("tmp_path")));
-        assert!(py_test_session
-            .diagnostics
+        assert!(py_test_hits
             .iter()
             .any(|diagnostic| diagnostic.rule == "naming/abbreviated-id"));
-        assert!(py_prod_session
-            .diagnostics
+        assert!(py_prod_hits
             .iter()
             .any(|diagnostic| diagnostic.rule == "naming/transition-id"
                 && diagnostic.message.contains("tmp_path")));

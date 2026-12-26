@@ -2,37 +2,23 @@ mod bool_return;
 mod ref_scan;
 pub mod rule_registry;
 pub mod rules;
+mod types;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use tree_sitter::Node;
 
-use crate::config::{LintConfig, Profile, ResolvedFileConfig, Severity};
-use crate::file_discovery::{collect_target_files, read_utf8_if_text};
+use crate::file_discovery::read_utf8_if_text;
 use crate::parsers::{
     analyzer_for, is_comment_kind, parse_source, path_extension, resolve_source_units_with_parser,
-    Analyzer, SourceUnit,
+    SourceUnit,
 };
 
-use rule_registry::{FileEvent, NodeEvent, NodeSelector, RuleContext, RuleRegistry, UnitEvent};
-
-#[derive(Debug, Clone, Copy)]
-pub struct SourcePos {
-    pub line: usize,
-    pub column: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Diagnostic {
-    pub path: String,
-    pub line: usize,
-    pub column: usize,
-    pub rule: String,
-    pub severity: Severity,
-    pub message: String,
-}
+use rule_registry::{
+    Diagnostic, DispatchScope, FileEvent, FilePolicy, FileSettings, FileTarget, NodeEvent,
+    NodeSelector, RuleRegistry, Severity, UnitEvent,
+};
 
 pub struct LintReport {
     pub diagnostics: Vec<Diagnostic>,
@@ -46,158 +32,66 @@ impl LintReport {
     }
 }
 
-pub struct LintSession<'a> {
-    pub config: &'a LintConfig,
-    pub path: &'a Path,
-    resolved: &'a ResolvedFileConfig,
-    pub diagnostics: Vec<Diagnostic>,
-}
-
-impl<'a> LintSession<'a> {
-    pub fn with_resolved(
-        config: &'a LintConfig,
-        path: &'a Path,
-        resolved: &'a ResolvedFileConfig,
-    ) -> Self {
-        Self {
-            config,
-            path,
-            resolved,
-            diagnostics: Vec::new(),
-        }
-    }
-
-    pub fn emit(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
-        let severity = self.resolved.severity(rule);
-        if severity == Severity::Off {
-            return;
-        }
-        self.push_diagnostic(position, rule, severity, message);
-    }
-
-    pub fn emit_review(&mut self, position: SourcePos, rule: &str, message: impl Into<String>) {
-        if self.resolved.severity(rule) == Severity::Off {
-            return;
-        }
-        self.push_diagnostic(position, rule, Severity::Review, message);
-    }
-
-    fn push_diagnostic(
-        &mut self,
-        position: SourcePos,
-        rule: &str,
-        severity: Severity,
-        message: impl Into<String>,
-    ) {
-        self.diagnostics.push(Diagnostic {
-            path: self.path.to_string_lossy().into_owned(),
-            line: position.line,
-            column: position.column,
-            rule: rule.to_string(),
-            severity,
-            message: message.into(),
-        });
-    }
-}
-
-pub struct AstContext<'a> {
-    pub analyzer: &'static dyn Analyzer,
-    pub bytes: &'a [u8],
-    pub line_offset: usize,
-    pub in_tests: bool,
-}
-
 pub fn run_lint(
-    paths: &[PathBuf],
-    explicit_config: Option<&Path>,
-    profile: Option<Profile>,
+    files: &[PathBuf],
+    registry: &RuleRegistry,
+    policy: &dyn FilePolicy,
 ) -> io::Result<LintReport> {
-    let config = LintConfig::load(explicit_config, profile, paths)?;
-    let files = collect_target_files(paths, &config.excludes, config.base_dir.as_deref())?;
-    let registry = rules::build_default_registry();
     let mut diagnostics = Vec::new();
     for file in files {
-        lint_file(&file, &config, &registry, &mut diagnostics)?;
+        lint_file(file, registry, policy, &mut diagnostics)?;
     }
     Ok(LintReport { diagnostics })
 }
 
 fn lint_file(
     path: &Path,
-    config: &LintConfig,
     registry: &RuleRegistry,
+    policy: &dyn FilePolicy,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> io::Result<()> {
     let extension = path_extension(path);
-    let resolved = config.resolve_for_path(path, &extension);
-    let has_custom = config.has_matching_custom_rule(&resolved.match_key);
-    if !resolved.should_lint_builtin && !has_custom {
+    let settings = policy.resolve_file(path, &extension);
+    let target = FileTarget {
+        match_key: &settings.match_key,
+        builtin_enabled: settings.builtin_enabled,
+    };
+    if !registry.matches_file(&target) {
         return Ok(());
     }
     let Some(content) = read_utf8_if_text(path)? else {
         return Ok(());
     };
-    if has_custom {
-        run_custom_file_rules(path, &content, &resolved.match_key, config, diagnostics);
-    }
-    if !resolved.should_lint_builtin {
+    let file_scope = DispatchScope {
+        path,
+        settings: &settings,
+        target,
+        analyzer: None,
+        in_tests: settings.in_tests,
+    };
+    registry.dispatch_file(FileEvent { content: &content }, &file_scope, diagnostics);
+    if !settings.builtin_enabled {
         return Ok(());
     }
-    let file_context = RuleContext {
-        config,
-        file_config: &resolved,
-        path,
-        analyzer: None,
-        in_tests: resolved.in_tests,
-    };
-    registry.dispatch_file(
-        FileEvent {
-            content: &content,
-            path,
-        },
-        &file_context,
-        diagnostics,
-    );
-
-    for unit in resolve_source_units_with_parser(path, &content, resolved.parser_override) {
-        lint_source_unit(&unit, &file_context, registry, diagnostics);
+    for unit in resolve_source_units_with_parser(path, &content, settings.parser_override) {
+        lint_source_unit(&unit, &settings, path, registry, diagnostics);
     }
     Ok(())
-}
-
-fn run_custom_file_rules(
-    path: &Path,
-    content: &str,
-    match_key: &str,
-    config: &LintConfig,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    for custom_rule in &config.custom_rules {
-        if custom_rule.severity == Severity::Off || !custom_rule.matches_key(match_key) {
-            continue;
-        }
-        for (line, column) in custom_rule.find_matches(content) {
-            diagnostics.push(Diagnostic {
-                path: path.to_string_lossy().into_owned(),
-                line,
-                column,
-                rule: custom_rule.id.clone(),
-                severity: custom_rule.severity,
-                message: custom_rule.message.clone(),
-            });
-        }
-    }
 }
 
 struct WalkEnv<'a> {
     bytes: &'a [u8],
     line_offset: usize,
     registry: &'a RuleRegistry,
+    settings: &'a FileSettings,
+    target: FileTarget<'a>,
+    path: &'a Path,
 }
 
 fn lint_source_unit(
     unit: &SourceUnit,
-    file_context: &RuleContext<'_>,
+    settings: &FileSettings,
+    path: &Path,
     registry: &RuleRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -206,54 +100,52 @@ fn lint_source_unit(
         return;
     };
     let root = tree.root_node();
-    let base_context = RuleContext {
-        config: file_context.config,
-        file_config: file_context.file_config,
-        path: file_context.path,
-        analyzer: Some(analyzer),
-        in_tests: file_context.in_tests,
-    };
-    if root.has_error() {
-        if let Some(error_node) = find_first_error(root) {
-            base_context.emit(
-                error_node.start_position().row + 1 + unit.line_offset,
-                error_node.start_position().column + 1,
-                "hygiene/syntax",
-                "Syntax parse error",
-                diagnostics,
-            );
-        }
-    }
     let bytes = unit.code.as_bytes();
+    let target = FileTarget {
+        match_key: &settings.match_key,
+        builtin_enabled: settings.builtin_enabled,
+    };
     let walk_env = WalkEnv {
         bytes,
         line_offset: unit.line_offset,
         registry,
+        settings,
+        target,
+        path,
     };
-    walk_ast(root, &base_context, &walk_env, diagnostics);
-    let exit_unit = UnitEvent {
-        root,
-        bytes,
-        line_offset: unit.line_offset,
+    walk_ast(root, analyzer, settings.in_tests, &walk_env, diagnostics);
+    let exit_scope = DispatchScope {
+        path,
+        settings,
+        target,
+        analyzer: Some(analyzer),
+        in_tests: settings.in_tests,
     };
-    registry.dispatch_unit_exit(exit_unit, &base_context, diagnostics);
+    registry.dispatch_unit_exit(
+        UnitEvent {
+            root,
+            bytes,
+            line_offset: unit.line_offset,
+        },
+        &exit_scope,
+        diagnostics,
+    );
 }
 
 fn walk_ast(
     node: Node<'_>,
-    context: &RuleContext<'_>,
+    analyzer: &'static dyn crate::parsers::Analyzer,
+    parent_in_tests: bool,
     walk_env: &WalkEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
-        return;
-    };
-    let scoped_context = RuleContext {
-        config: context.config,
-        file_config: context.file_config,
-        path: context.path,
-        analyzer: context.analyzer,
-        in_tests: context.in_tests || analyzer.is_test_module(node, walk_env.bytes),
+    let in_tests = parent_in_tests || analyzer.is_test_module(node, walk_env.bytes);
+    let scope = DispatchScope {
+        path: walk_env.path,
+        settings: walk_env.settings,
+        target: walk_env.target,
+        analyzer: Some(analyzer),
+        in_tests,
     };
     if is_comment_kind(node.kind()) {
         walk_env.registry.dispatch_node_enter(
@@ -263,25 +155,25 @@ fn walk_ast(
                 bytes: walk_env.bytes,
                 line_offset: walk_env.line_offset,
             },
-            &scoped_context,
+            &scope,
             diagnostics,
         );
         return;
     }
-    dispatch_non_comment(node, walk_env, &scoped_context, diagnostics);
+    dispatch_non_comment(node, walk_env, &scope, diagnostics);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_ast(child, &scoped_context, walk_env, diagnostics);
+        walk_ast(child, analyzer, in_tests, walk_env, diagnostics);
     }
 }
 
 fn dispatch_non_comment(
     node: Node<'_>,
     walk_env: &WalkEnv<'_>,
-    context: &RuleContext<'_>,
+    scope: &DispatchScope<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = context.analyzer else {
+    let Some(analyzer) = scope.analyzer else {
         return;
     };
     let syntax = analyzer.syntax();
@@ -293,7 +185,7 @@ fn dispatch_non_comment(
                 bytes: walk_env.bytes,
                 line_offset: walk_env.line_offset,
             },
-            context,
+            scope,
             out,
         );
     };
@@ -301,22 +193,110 @@ fn dispatch_non_comment(
     if syntax.is_function(node.kind()) {
         emit_selector(NodeSelector::Function, diagnostics);
     }
-    if rules::identifier_naming::is_binding_identifier_node(node, analyzer) {
+    if analyzer.is_binding_identifier_node(node) {
         emit_selector(NodeSelector::BindingIdentifier, diagnostics);
     }
 }
 
-fn find_first_error(node: Node<'_>) -> Option<Node<'_>> {
-    if node.is_error() || node.is_missing() {
-        return Some(node);
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::lint::rule_registry::{
+        LintEvent, Profile, Rule, RuleCatalog, RuleContext, RuleDescriptor, RuleOptions,
+        Subscriptions, TestScope,
+    };
+
+    struct FakePolicy {
+        builtin_enabled: bool,
     }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.has_error() {
-            if let Some(found) = find_first_error(child) {
-                return Some(found);
+
+    impl FilePolicy for FakePolicy {
+        fn resolve_file(&self, path: &Path, _extension: &str) -> FileSettings {
+            let mut rules = std::collections::HashMap::new();
+            rules.insert("fake/file".to_string(), Severity::Warn);
+            FileSettings {
+                match_key: path.to_string_lossy().into_owned(),
+                rules,
+                parser_override: None,
+                builtin_enabled: self.builtin_enabled,
+                in_tests: false,
+                options: RuleOptions::default(),
             }
         }
     }
-    None
+
+    struct FakeRule {
+        descriptors: [RuleDescriptor; 1],
+    }
+
+    impl Rule for FakeRule {
+        fn descriptors(&self) -> &[RuleDescriptor] {
+            &self.descriptors
+        }
+
+        fn subscriptions(&self) -> Subscriptions {
+            Subscriptions {
+                file: true,
+                unit_exit: true,
+                ..Subscriptions::none()
+            }
+        }
+
+        fn on_event(
+            &self,
+            event: LintEvent<'_>,
+            context: &RuleContext<'_>,
+            out: &mut Vec<Diagnostic>,
+        ) {
+            let label = match event {
+                LintEvent::File(_) => "file",
+                LintEvent::UnitExit(_) => "unit_exit",
+                LintEvent::NodeEnter(_) => return,
+            };
+            context.emit(1, 1, "fake/file", label, out);
+        }
+    }
+
+    #[test]
+    fn runs_injected_registry_and_policy_without_config_or_builtin_rules() {
+        let work_dir = std::env::temp_dir().join("alterlife-lint-unit-runner-di");
+        let _ = fs::remove_dir_all(&work_dir);
+        fs::create_dir_all(&work_dir).unwrap();
+        let file_path = work_dir.join("sample.rs");
+        fs::write(&file_path, "fn run() {}\n").unwrap();
+
+        let rules: Vec<Box<dyn Rule>> = vec![Box::new(FakeRule {
+            descriptors: [RuleDescriptor::builtin(
+                "fake/file",
+                Severity::Error,
+                Severity::Warn,
+                TestScope::Enforced,
+            )],
+        })];
+        let catalog = RuleCatalog::from_rules(&rules);
+        assert_eq!(
+            catalog.default_rules(Profile::Standard).get("fake/file"),
+            Some(&Severity::Warn)
+        );
+        let registry = RuleRegistry::new(catalog, rules, Vec::new());
+        let report = run_lint(
+            &[file_path],
+            &registry,
+            &FakePolicy {
+                builtin_enabled: true,
+            },
+        )
+        .unwrap();
+        assert!(!report.has_errors());
+        let labels: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(labels, vec!["file", "unit_exit"]);
+
+        let _ = fs::remove_dir_all(&work_dir);
+    }
 }

@@ -88,6 +88,17 @@ pub trait Analyzer: Sync {
     fn extract_ast(&self, root: Node<'_>, sink: &mut IndexSink<'_>);
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool;
 
+    fn is_binding_identifier_node(&self, node: Node<'_>) -> bool {
+        if !matches!(
+            node.kind(),
+            "identifier" | "property_identifier" | "type_identifier"
+        ) {
+            return false;
+        }
+        node.parent()
+            .is_some_and(|parent| self.is_binding_identifier(node, parent))
+    }
+
     fn loop_header_field(&self, _loop_kind: &str) -> Option<&'static str> {
         None
     }

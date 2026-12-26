@@ -5,8 +5,10 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::file_discovery::compile_glob_set;
-
-use super::Severity;
+use crate::lint::rule_registry::{
+    Diagnostic, FileTarget, FixedDiagnostic, LintEvent, Rule, RuleContext, RuleDescriptor,
+    Severity, Subscriptions,
+};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +28,7 @@ pub struct CompiledCustomRule {
     pub id: String,
     pub severity: Severity,
     pub message: String,
+    descriptor: [RuleDescriptor; 1],
     files: Option<GlobSet>,
     pattern: Regex,
 }
@@ -54,6 +57,45 @@ impl CompiledCustomRule {
             hits.push((line_index + 1, found.start() - line_start + 1));
         }
         hits
+    }
+}
+
+impl Rule for CompiledCustomRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        &self.descriptor
+    }
+
+    fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            file: true,
+            ..Subscriptions::none()
+        }
+    }
+
+    fn matches_target(&self, target: &FileTarget<'_>) -> bool {
+        self.severity != Severity::Off && self.matches_key(target.match_key)
+    }
+
+    fn is_enabled(&self, _context: &RuleContext<'_>) -> bool {
+        self.severity != Severity::Off
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        let LintEvent::File(file_event) = event else {
+            return;
+        };
+        for (line, column) in self.find_matches(file_event.content) {
+            context.emit_fixed(
+                FixedDiagnostic {
+                    line,
+                    column,
+                    rule_id: &self.id,
+                    severity: self.severity,
+                    message: &self.message,
+                },
+                out,
+            );
+        }
     }
 }
 
@@ -89,10 +131,12 @@ pub fn compile_custom_rules(specs: Vec<CustomRuleSpec>) -> io::Result<Vec<Compil
                 ),
             )
         })?;
+        let descriptor = [RuleDescriptor::custom(spec.id.clone(), spec.severity)];
         compiled.push(CompiledCustomRule {
             id: spec.id,
             severity: spec.severity,
             message: spec.message,
+            descriptor,
             files,
             pattern,
         });

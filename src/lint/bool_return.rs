@@ -1,17 +1,20 @@
 use tree_sitter::Node;
 
-use crate::lint::AstContext;
-use crate::parsers::{is_comment_kind, SyntaxKinds};
+use crate::parsers::{is_comment_kind, Analyzer, SyntaxKinds};
 
-pub(super) fn has_inferred_boolean_return(fn_node: Node<'_>, ast_ctx: &AstContext<'_>) -> bool {
+pub(super) fn has_inferred_boolean_return(
+    fn_node: Node<'_>,
+    analyzer: &dyn Analyzer,
+    bytes: &[u8],
+) -> bool {
     let Some(body) = fn_node.child_by_field_name("body").filter(|_| {
         !is_non_bool_fn_kind(fn_node) && fn_node.child_by_field_name("return_type").is_none()
     }) else {
         return false;
     };
-    let syntax = ast_ctx.analyzer.syntax();
+    let syntax = analyzer.syntax();
     if fn_node.kind() == "arrow_function" && !syntax.is_block(body.kind()) {
-        return is_boolean_expr(body, ast_ctx.bytes);
+        return is_boolean_expr(body, bytes);
     }
     if contains_yield_in_fn(body, syntax) {
         return false;
@@ -24,7 +27,7 @@ pub(super) fn has_inferred_boolean_return(fn_node: Node<'_>, ast_ctx: &AstContex
         && has_guaranteed_return_in_body(body, syntax)
         && expression_list
             .iter()
-            .all(|expression| is_boolean_expr(*expression, ast_ctx.bytes))
+            .all(|expression| is_boolean_expr(*expression, bytes))
 }
 
 fn is_non_bool_fn_kind(fn_node: Node<'_>) -> bool {
@@ -255,14 +258,8 @@ mod tests {
         for (source, expected) in py_cases {
             let tree = parse_source(&PYTHON, source).unwrap();
             let fn_node = tree.root_node().named_child(0).unwrap();
-            let context = AstContext {
-                analyzer: &PYTHON,
-                bytes: source.as_bytes(),
-                line_offset: 0,
-                in_tests: false,
-            };
             assert_eq!(
-                has_inferred_boolean_return(fn_node, &context),
+                has_inferred_boolean_return(fn_node, &PYTHON, source.as_bytes()),
                 expected,
                 "{source}"
             );
@@ -270,15 +267,10 @@ mod tests {
 
         let js_gen = "function* gen() { yield true; return true; }\n";
         let generator_tree = parse_source(&JAVASCRIPT, js_gen).unwrap();
-        let generator_context = AstContext {
-            analyzer: &JAVASCRIPT,
-            bytes: js_gen.as_bytes(),
-            line_offset: 0,
-            in_tests: false,
-        };
         assert!(!has_inferred_boolean_return(
             generator_tree.root_node().named_child(0).unwrap(),
-            &generator_context
+            &JAVASCRIPT,
+            js_gen.as_bytes()
         ));
 
         let js_arrow = "const flag = x => x > 0;\n";
@@ -286,12 +278,10 @@ mod tests {
         let statement = arrow_tree.root_node().named_child(0).unwrap();
         let declaration = statement.named_child(0).unwrap();
         let arrow = declaration.child_by_field_name("value").unwrap();
-        let arrow_context = AstContext {
-            analyzer: &JAVASCRIPT,
-            bytes: js_arrow.as_bytes(),
-            line_offset: 0,
-            in_tests: false,
-        };
-        assert!(has_inferred_boolean_return(arrow, &arrow_context));
+        assert!(has_inferred_boolean_return(
+            arrow,
+            &JAVASCRIPT,
+            js_arrow.as_bytes()
+        ));
     }
 }

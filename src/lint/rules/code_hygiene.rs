@@ -1,48 +1,208 @@
 use tree_sitter::Node;
 
-use crate::lint::{AstContext, LintSession, SourcePos};
+use crate::lint::rule_registry::{
+    Diagnostic, LintEvent, NodeEvent, NodeSelector, Rule, RuleContext, RuleDescriptor, Severity,
+    Subscriptions, TestScope,
+};
 
-/// Checks comment task markers, commented code, suppressions, and narration.
-pub fn check_comment(
-    node: Node<'_>,
-    ast_ctx: &AstContext<'_>,
-    position: SourcePos,
-    session: &mut LintSession<'_>,
-) {
-    let Ok(text) = node.utf8_text(ast_ctx.bytes) else {
+const SYNTAX_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
+    "hygiene/syntax",
+    Severity::Error,
+    Severity::Error,
+    TestScope::Enforced,
+)];
+
+const COMMENT_HYGIENE_DESCRIPTORS: &[RuleDescriptor] = &[
+    RuleDescriptor::builtin(
+        "hygiene/no-todo",
+        Severity::Error,
+        Severity::Error,
+        TestScope::Enforced,
+    ),
+    RuleDescriptor::builtin(
+        "hygiene/no-commented-code",
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Enforced,
+    ),
+    RuleDescriptor::builtin(
+        "hygiene/no-suppression",
+        Severity::Error,
+        Severity::Error,
+        TestScope::Skipped,
+    ),
+    RuleDescriptor::builtin(
+        "hygiene/no-narration-comment",
+        Severity::Error,
+        Severity::Warn,
+        TestScope::Enforced,
+    ),
+];
+
+const SUPPRESSION_ATTR_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
+    "hygiene/no-suppression",
+    Severity::Error,
+    Severity::Error,
+    TestScope::Skipped,
+)];
+
+const COMMENT_NODES: &[NodeSelector] = &[NodeSelector::Comment];
+const ANY_NODE: &[NodeSelector] = &[NodeSelector::AnyNode];
+
+pub struct SyntaxRule;
+
+impl Rule for SyntaxRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        SYNTAX_DESCRIPTORS
+    }
+
+    fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            unit_exit: true,
+            ..Subscriptions::none()
+        }
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        let LintEvent::UnitExit(unit_event) = event else {
+            return;
+        };
+        if !unit_event.root.has_error() {
+            return;
+        }
+        if let Some(error_node) = find_first_error(unit_event.root) {
+            context.emit(
+                error_node.start_position().row + 1 + unit_event.line_offset,
+                error_node.start_position().column + 1,
+                "hygiene/syntax",
+                "Syntax parse error",
+                out,
+            );
+        }
+    }
+}
+
+fn find_first_error(node: Node<'_>) -> Option<Node<'_>> {
+    if node.is_error() || node.is_missing() {
+        return Some(node);
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.has_error() {
+            if let Some(found) = find_first_error(child) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub struct SuppressionAttrRule;
+
+impl Rule for SuppressionAttrRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        SUPPRESSION_ATTR_DESCRIPTORS
+    }
+
+    fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            node_enter: ANY_NODE,
+            ..Subscriptions::none()
+        }
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        let LintEvent::NodeEnter(node_event) = event else {
+            return;
+        };
+        let Some(analyzer) = context.analyzer else {
+            return;
+        };
+        if analyzer.is_suppressed_attr(node_event.node, node_event.bytes) {
+            context.emit(
+                node_event.node.start_position().row + 1 + node_event.line_offset,
+                node_event.node.start_position().column + 1,
+                "hygiene/no-suppression",
+                "Lint suppression attribute is disallowed outside tests",
+                out,
+            );
+        }
+    }
+}
+
+pub struct CommentHygieneRule;
+
+impl Rule for CommentHygieneRule {
+    fn descriptors(&self) -> &[RuleDescriptor] {
+        COMMENT_HYGIENE_DESCRIPTORS
+    }
+
+    fn subscriptions(&self) -> Subscriptions {
+        Subscriptions {
+            node_enter: COMMENT_NODES,
+            ..Subscriptions::none()
+        }
+    }
+
+    fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+        let LintEvent::NodeEnter(node_event) = event else {
+            return;
+        };
+        check_comment(node_event, context, out);
+    }
+}
+
+fn check_comment(node_event: NodeEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
+    let Ok(text) = node_event.node.utf8_text(node_event.bytes) else {
         return;
     };
-    check_comment_markers(text, position, session);
-    if !ast_ctx.in_tests && is_suppression_comment(text) {
-        session.emit(
-            position,
+    let line = node_event.node.start_position().row + 1 + node_event.line_offset;
+    let column = node_event.node.start_position().column + 1;
+    check_comment_markers(text, line, column, context, out);
+    if is_suppression_comment(text) {
+        context.emit(
+            line,
+            column,
             "hygiene/no-suppression",
             "Lint or type suppression comment is disallowed outside tests",
+            out,
         );
     }
     if is_narration_comment(text) {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "hygiene/no-narration-comment",
             "Comment narrates process steps or diff history",
+            out,
         );
     }
 }
 
-fn check_comment_markers(text: &str, position: SourcePos, session: &mut LintSession<'_>) {
+fn check_comment_markers(
+    text: &str,
+    line: usize,
+    column: usize,
+    context: &RuleContext<'_>,
+    out: &mut Vec<Diagnostic>,
+) {
     let upper = text.to_ascii_uppercase();
     if contains_marker_word(&upper, "TODO") || contains_marker_word(&upper, "FIXME") {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "hygiene/no-todo",
             "TODO/FIXME comment left in source",
+            out,
         );
     }
     if looks_like_commented_code(text) {
-        session.emit(
-            position,
+        context.emit(
+            line,
+            column,
             "hygiene/no-commented-code",
             "Commented-out code should be deleted",
+            out,
         );
     }
 }
@@ -59,10 +219,7 @@ fn contains_marker_word(text: &str, word: &str) -> bool {
 
 fn looks_like_commented_code(raw: &str) -> bool {
     let inner = raw.trim_start_matches(['/', '#', '*', ' ']).trim();
-    if inner.is_empty() {
-        return false;
-    }
-    if inner.starts_with("http://") || inner.starts_with("https://") {
+    if inner.is_empty() || inner.starts_with("http://") || inner.starts_with("https://") {
         return false;
     }
     let code_prefixes = [
@@ -93,10 +250,9 @@ fn is_suppression_comment(raw: &str) -> bool {
     ]
     .iter()
     .any(|marker| lower.starts_with(marker));
-    if ts_or_eslint {
-        return true;
-    }
-    has_directive_prefix(&lower, "noqa") || has_directive_prefix(&lower, "type: ignore")
+    ts_or_eslint
+        || has_directive_prefix(&lower, "noqa")
+        || has_directive_prefix(&lower, "type: ignore")
 }
 
 fn has_directive_prefix(lower: &str, directive: &str) -> bool {
@@ -163,11 +319,21 @@ fn is_numbered_step_prefix(lower: &str) -> bool {
 mod tests {
     use std::path::Path;
 
-    use crate::config::LintConfig;
+    use crate::lint::rule_registry::{Profile, RuleCatalog, RuleOptions, UnitEvent};
     use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;
+    use crate::parsers::rust::RUST;
 
     use super::*;
+
+    fn test_catalog() -> RuleCatalog {
+        let builtin: Vec<Box<dyn Rule>> = vec![
+            Box::new(SyntaxRule),
+            Box::new(CommentHygieneRule),
+            Box::new(SuppressionAttrRule),
+        ];
+        RuleCatalog::from_rules(&builtin)
+    }
 
     #[test]
     fn flags_commented_code_and_skips_urls() {
@@ -188,35 +354,40 @@ mod tests {
 # explains why eslint-disable is banned
 ";
         let tree = parse_source(&PYTHON, source).unwrap();
-        let config = LintConfig::default();
-        let prod_resolved = config.resolve_for_path(Path::new("app.py"), "py");
-        let test_resolved = config.resolve_for_path(Path::new("tests/test_app.py"), "py");
-        let mut prod = LintSession::with_resolved(&config, Path::new("app.py"), &prod_resolved);
-        let mut test_session =
-            LintSession::with_resolved(&config, Path::new("tests/test_app.py"), &test_resolved);
-        let prod_ctx = AstContext {
-            analyzer: &PYTHON,
-            bytes: source.as_bytes(),
-            line_offset: 0,
-            in_tests: false,
-        };
-        let test_ctx = AstContext {
-            in_tests: true,
-            ..prod_ctx
-        };
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let options = RuleOptions::default();
+        let prod_ctx = RuleContext::for_test(
+            Path::new("app.py"),
+            Some(&PYTHON),
+            &options,
+            &rules,
+            &catalog,
+        );
+        let test_ctx = RuleContext::for_test(
+            Path::new("tests/test_app.py"),
+            Some(&PYTHON),
+            &options,
+            &rules,
+            &catalog,
+        )
+        .with_tests(true);
+        let mut prod_out = Vec::new();
+        let mut test_out = Vec::new();
         let mut cursor = tree.root_node().walk();
         for child in tree.root_node().children(&mut cursor) {
             if child.kind() == "comment" {
-                let position = SourcePos {
-                    line: child.start_position().row + 1,
-                    column: 1,
-                };
-                check_comment(child, &prod_ctx, position, &mut prod);
-                check_comment(child, &test_ctx, position, &mut test_session);
+                let event = LintEvent::NodeEnter(NodeEvent {
+                    selector: NodeSelector::Comment,
+                    node: child,
+                    bytes: source.as_bytes(),
+                    line_offset: 0,
+                });
+                CommentHygieneRule.on_event(event, &prod_ctx, &mut prod_out);
+                CommentHygieneRule.on_event(event, &test_ctx, &mut test_out);
             }
         }
-        let prod_rules: Vec<(&str, usize)> = prod
-            .diagnostics
+        let prod_rules: Vec<(&str, usize)> = prod_out
             .iter()
             .map(|diagnostic| (diagnostic.rule.as_str(), diagnostic.line))
             .collect();
@@ -229,10 +400,33 @@ mod tests {
                 ("hygiene/no-narration-comment", 4),
             ]
         );
-        assert!(!test_session
-            .diagnostics
+        assert!(!test_out
             .iter()
             .any(|diagnostic| diagnostic.rule == "hygiene/no-suppression"));
+    }
+
+    #[test]
+    fn emits_syntax_error_via_unit_exit() {
+        let source = "fn broken( {\n";
+        let tree = parse_source(&RUST, source).unwrap();
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let options = RuleOptions::default();
+        let context =
+            RuleContext::for_test(Path::new("bad.rs"), Some(&RUST), &options, &rules, &catalog);
+        let mut out = Vec::new();
+        SyntaxRule.on_event(
+            LintEvent::UnitExit(UnitEvent {
+                root: tree.root_node(),
+                bytes: source.as_bytes(),
+                line_offset: 0,
+            }),
+            &context,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].rule, "hygiene/syntax");
+        assert_eq!(out[0].severity, Severity::Error);
     }
 
     #[test]
