@@ -80,10 +80,10 @@ fn lint_file(
         &file_frame,
         diagnostics,
     );
-    if is_markdown && registry.has_document_rules(&target) {
+    if is_markdown && registry.has_active_document_rules(&file_frame) {
         if registry.has_active_graph_rule(&file_frame) {
             if let Some(index) = workspace {
-                index.warm()?;
+                index.ensure_indexed()?;
             }
         }
         let document = parse_markdown(&content);

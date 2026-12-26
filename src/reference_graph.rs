@@ -132,7 +132,7 @@ impl ReferenceGraph {
         Ok(self.collect_sorted_hits(&target_set))
     }
 
-    pub fn uncited_importers(&self, cited_files: &HashSet<PathBuf>) -> Vec<ImporterHit> {
+    pub fn find_uncited_importers(&self, cited_files: &HashSet<PathBuf>) -> Vec<ImporterHit> {
         let target_set: HashSet<PathBuf> = cited_files
             .iter()
             .filter(|path| is_supported_code_file(path))

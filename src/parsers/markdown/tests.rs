@@ -1,21 +1,45 @@
 use super::*;
 
 #[test]
-fn parses_frontmatter_closed_and_unclosed() {
-    let closed = parse_markdown("---\nname: demo\ndescription: test\n---\n\nBody text.\n");
+fn parses_frontmatter_closed_and_unclosed_without_skipping_body_nodes() {
+    let doc = "\
+---
+name: demo
+description: test
+---
+
+# Title
+
+Body `code` and [link](./other.md).
+
+```text
+src/fenced.rs:1
+```
+";
+    let closed = parse_markdown(doc);
     let block = closed.frontmatter.unwrap();
     assert!(block.closed);
     assert_eq!(block.start_line, 1);
     assert!(block.raw.contains("name: demo"));
-    assert_eq!(closed.prose_lines.last().unwrap().text, "Body text.");
+    assert_eq!(closed.headings.len(), 1);
+    assert_eq!(closed.headings[0].text, "Title");
+    assert_eq!(closed.inline_code.len(), 1);
+    assert_eq!(closed.inline_code[0].text, "code");
+    assert_eq!(closed.links.len(), 1);
+    assert_eq!(closed.links[0].text, "./other.md");
+    assert!(closed
+        .prose_lines
+        .iter()
+        .any(|span| span.text == "Body  and [link](./other.md)."));
+    assert!(closed.citations.is_empty(), "{:?}", closed.citations);
 
     let unclosed = parse_markdown("---\nname: demo\nBody text.\n");
-    let unclosed_block = unclosed.frontmatter.unwrap();
-    assert!(!unclosed_block.closed);
+    assert!(!unclosed.frontmatter.unwrap().closed);
     assert!(unclosed.prose_lines.is_empty());
 
-    let none = parse_markdown("# Title\n\nPlain body.\n");
-    assert!(none.frontmatter.is_none());
+    assert!(parse_markdown("# Title\n\nPlain body.\n")
+        .frontmatter
+        .is_none());
 }
 
 #[test]
@@ -65,17 +89,18 @@ See [guide](https://example.com/doc) and [local](./other.md).
 }
 
 #[test]
-fn extracts_citations_and_rejects_urls_and_prefixed_tokens() {
+fn extracts_citations_handles_unicode_whitespace_and_skips_blockquote_fences() {
     let doc = "\
 Check src/lib.rs:10 and `src/mod.rs:4-9`.
 Skip https://example.com/src/web.rs:12 and http://host.test:8080.
 Skip `https://example.com/in_code.rs:5` and foo(src/nested.rs:2).
-```
-src/fenced.rs:1
-```
+After\u{00A0}src/nbsp.rs:7
+> ```text src/info.rs:1
+> src/quoted_fence.rs:2
+> ```
 ";
     let parsed = parse_markdown(doc);
-    let summary: Vec<(&str, usize, Option<usize>, usize)> = parsed
+    let summary: Vec<(&str, usize, Option<usize>, usize, usize)> = parsed
         .citations
         .iter()
         .map(|citation| {
@@ -84,15 +109,39 @@ src/fenced.rs:1
                 citation.start_line,
                 citation.end_line,
                 citation.line,
+                citation.column,
             )
         })
         .collect();
     assert_eq!(
         summary,
         vec![
-            ("src/lib.rs", 10, None, 1),
-            ("src/mod.rs", 4, Some(9), 1),
-            ("src/nested.rs", 2, None, 3),
+            ("src/lib.rs", 10, None, 1, 7),
+            ("src/mod.rs", 4, Some(9), 1, 26),
+            ("src/nested.rs", 2, None, 3, 49),
+            ("src/nbsp.rs", 7, None, 4, 8),
         ]
     );
+}
+
+#[test]
+fn aligns_inline_code_columns_and_excludes_blockquote_continuations() {
+    let doc = "\
+Use `alpha` and `` beta ``.
+
+> line one
+> `first
+> second`
+";
+    let parsed = parse_markdown(doc);
+    let spans: Vec<(&str, usize, usize)> = parsed
+        .inline_code
+        .iter()
+        .map(|span| (span.text.as_str(), span.line, span.column))
+        .collect();
+    assert_eq!(
+        spans,
+        vec![("alpha", 1, 6), ("beta", 1, 20), ("first second", 4, 4)]
+    );
+    assert!(!spans[2].0.contains('>'));
 }

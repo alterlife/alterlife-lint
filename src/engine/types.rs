@@ -137,8 +137,8 @@ pub struct AsciiOptions {
 pub struct MarkdownOptions {
     pub frontmatter_keys: Vec<String>,
     pub citations_message: Option<String>,
-    pub skip_extensions: Vec<String>,
-    pub skip_names: Vec<String>,
+    pub citation_skip_extensions: Vec<String>,
+    pub citation_skip_names: Vec<String>,
 }
 
 impl Default for MarkdownOptions {
@@ -146,7 +146,7 @@ impl Default for MarkdownOptions {
         Self {
             frontmatter_keys: Vec::new(),
             citations_message: None,
-            skip_extensions: vec![
+            citation_skip_extensions: vec![
                 ".png".to_string(),
                 ".jpg".to_string(),
                 ".jpeg".to_string(),
@@ -154,7 +154,7 @@ impl Default for MarkdownOptions {
                 ".gif".to_string(),
                 ".lock".to_string(),
             ],
-            skip_names: Vec::new(),
+            citation_skip_names: Vec::new(),
         }
     }
 }
@@ -163,8 +163,8 @@ impl Default for MarkdownOptions {
 pub struct GraphOptions {
     pub uncited_importers_message: Option<String>,
     pub unresolved_refs_message: Option<String>,
-    pub glossary: Vec<String>,
-    pub allow: Vec<String>,
+    pub unresolved_refs_glossary: Vec<String>,
+    pub unresolved_refs_allow: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -202,16 +202,11 @@ impl FilePlan {
             is_markdown,
         }
     }
-
-    #[cfg(test)]
-    pub fn target(&self) -> FileTarget<'_> {
-        self.target_for(false)
-    }
 }
 
 pub trait WorkspaceIndex: Sync {
     fn root(&self) -> &Path;
-    fn warm(&self) -> io::Result<()>;
+    fn ensure_indexed(&self) -> io::Result<()>;
     fn reference_graph(&self) -> Option<&ReferenceGraph>;
 }
 

@@ -1,13 +1,17 @@
-mod text;
+mod citations;
+mod frontmatter;
+mod source_lines;
 
 use std::ops::Range as ByteRange;
 
 use tree_sitter::{Node, Parser, Range as TsRange, Tree};
 use tree_sitter_md::{INLINE_LANGUAGE, LANGUAGE};
 
-use text::{
-    build_prose_lines, detect_fallback_frontmatter, extract_citations, is_inside_any_range,
-    strip_angle_brackets, strip_frontmatter_delimiters,
+use citations::extract_citations;
+use frontmatter::extract_frontmatter;
+use source_lines::{
+    byte_offset_to_line_column, has_overlapping_range, is_inside_any_range, is_range_covered,
+    split_lines_with_offsets, strip_angle_brackets, strip_ranges_from_slice,
 };
 
 pub const MARKDOWN_EXTENSIONS: &[&str] = &["md"];
@@ -121,33 +125,17 @@ fn extract_blocks(block_tree: &Tree, source: &str, bytes: &[u8]) -> BlockExtract
     extraction
 }
 
-fn extract_frontmatter(
-    root: Node<'_>,
-    source: &str,
-) -> (Option<FrontmatterBlock>, Option<ByteRange<usize>>) {
-    let mut cursor = root.walk();
-    if let Some(first) = root.named_children(&mut cursor).next() {
-        if first.kind() == "minus_metadata" {
-            let slice = &source[first.start_byte()..first.end_byte()];
-            return (
-                Some(FrontmatterBlock {
-                    raw: strip_frontmatter_delimiters(slice),
-                    closed: true,
-                    start_line: first.start_position().row + 1,
-                }),
-                Some(first.start_byte()..first.end_byte()),
-            );
-        }
-    }
-    detect_fallback_frontmatter(source)
+enum BlockVisit {
+    SkipChildren,
+    Descend,
 }
 
 fn walk_block_node(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) {
     let range = node.start_byte()..node.end_byte();
-    if is_inside_any_range(range.start, &out.excluded_byte_ranges) {
+    if node.kind() != "document" && is_range_covered(&range, &out.excluded_byte_ranges) {
         return;
     }
-    if is_consumed_block(node, bytes, out) {
+    if matches!(record_block(node, bytes, out), BlockVisit::SkipChildren) {
         return;
     }
     let mut cursor = node.walk();
@@ -156,12 +144,12 @@ fn walk_block_node(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) {
     }
 }
 
-fn is_consumed_block(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) -> bool {
+fn record_block(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) -> BlockVisit {
     let range = node.start_byte()..node.end_byte();
     match node.kind() {
         "minus_metadata" | "fenced_code_block" | "indented_code_block" => {
             out.excluded_byte_ranges.push(range);
-            true
+            BlockVisit::SkipChildren
         }
         "atx_heading" | "setext_heading" => {
             let content_range = node
@@ -172,7 +160,7 @@ fn is_consumed_block(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) ->
                 node.start_position().column + 1,
                 content_range,
             ));
-            false
+            BlockVisit::Descend
         }
         "link_destination" => {
             if let Ok(raw) = node.utf8_text(bytes) {
@@ -182,7 +170,7 @@ fn is_consumed_block(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) ->
                     text: strip_angle_brackets(raw),
                 });
             }
-            true
+            BlockVisit::SkipChildren
         }
         "inline" | "pipe_table_cell" => {
             let ranges = inline_included_ranges(node);
@@ -193,9 +181,9 @@ fn is_consumed_block(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) ->
                 out.inline_targets
                     .push(InlineContentTarget { ranges, is_heading });
             }
-            true
+            BlockVisit::SkipChildren
         }
-        _ => false,
+        _ => BlockVisit::Descend,
     }
 }
 
@@ -253,11 +241,11 @@ fn extract_inlines(
             continue;
         };
         let root = tree.root_node();
-        walk_inline_node(root, bytes, &mut extraction);
+        walk_inline_node(root, source, bytes, &target.ranges, &mut extraction);
         if target.is_heading {
             if let (Some(first), Some(last)) = (target.ranges.first(), target.ranges.last()) {
                 let range = first.start_byte..last.end_byte;
-                let plain = collect_plain_inline_text(root, source, range.clone());
+                let plain = collect_plain_inline_text(root, source, &target.ranges);
                 extraction
                     .heading_texts
                     .push((range, plain.trim().to_string()));
@@ -270,16 +258,19 @@ fn extract_inlines(
     extraction
 }
 
-fn walk_inline_node(node: Node<'_>, bytes: &[u8], out: &mut InlineExtraction) {
+fn walk_inline_node(
+    node: Node<'_>,
+    source: &str,
+    bytes: &[u8],
+    included_ranges: &[TsRange],
+    out: &mut InlineExtraction,
+) {
     match node.kind() {
         "code_span" => {
             out.code_span_ranges
                 .push(node.start_byte()..node.end_byte());
-            out.inline_code.push(TextSpan {
-                line: node.start_position().row + 1,
-                column: node.start_position().column + 1,
-                text: extract_code_span_text(node, bytes),
-            });
+            let (text, line, column) = extract_code_span_text(node, source, included_ranges);
+            out.inline_code.push(TextSpan { line, column, text });
             return;
         }
         "link_destination" => {
@@ -296,11 +287,15 @@ fn walk_inline_node(node: Node<'_>, bytes: &[u8], out: &mut InlineExtraction) {
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_inline_node(child, bytes, out);
+        walk_inline_node(child, source, bytes, included_ranges, out);
     }
 }
 
-fn extract_code_span_text(node: Node<'_>, bytes: &[u8]) -> String {
+fn extract_code_span_text(
+    node: Node<'_>,
+    source: &str,
+    included_ranges: &[TsRange],
+) -> (String, usize, usize) {
     let mut delimiters = Vec::new();
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -314,40 +309,54 @@ fn extract_code_span_text(node: Node<'_>, bytes: &[u8]) -> String {
         }
         _ => (node.start_byte(), node.end_byte()),
     };
-    let slice = bytes
-        .get(inner_start..inner_end)
-        .and_then(|raw| std::str::from_utf8(raw).ok())
-        .unwrap_or("");
-    let normalized = slice.replace(['\r', '\n'], " ");
-    if normalized.len() >= 2
+    let joined = join_included_slices(source, inner_start..inner_end, included_ranges);
+    let normalized = joined.replace(['\r', '\n'], " ");
+    let has_outer_space_padding = normalized.len() >= 2
         && normalized.starts_with(' ')
         && normalized.ends_with(' ')
-        && normalized.bytes().any(|byte| byte != b' ')
-    {
+        && normalized.bytes().any(|byte| byte != b' ');
+    let content_start = if has_outer_space_padding {
+        (inner_start + 1).min(source.len())
+    } else {
+        inner_start
+    };
+    let (line, column) = byte_offset_to_line_column(source, content_start);
+    let text = if has_outer_space_padding {
         normalized[1..normalized.len() - 1].to_string()
     } else {
         normalized
-    }
+    };
+    (text, line, column)
 }
 
-fn collect_plain_inline_text(root: Node<'_>, source: &str, full_range: ByteRange<usize>) -> String {
+fn join_included_slices(
+    source: &str,
+    bounds: ByteRange<usize>,
+    included_ranges: &[TsRange],
+) -> String {
+    let mut output = String::new();
+    for range in included_ranges {
+        let start = bounds.start.max(range.start_byte);
+        let end = bounds.end.min(range.end_byte);
+        if start < end {
+            output.push_str(&source[start..end]);
+        }
+    }
+    output
+}
+
+fn collect_plain_inline_text(root: Node<'_>, source: &str, included_ranges: &[TsRange]) -> String {
     let mut skipped = Vec::new();
     collect_heading_skipped_ranges(root, &mut skipped);
     skipped.sort_by_key(|range| (range.start, range.end));
     let mut output = String::new();
-    let mut cursor = full_range.start;
-    for skip in skipped {
-        if skip.end <= cursor || skip.start >= full_range.end {
-            continue;
-        }
-        let slice_end = skip.start.min(full_range.end);
-        if slice_end > cursor {
-            output.push_str(&source[cursor..slice_end]);
-        }
-        cursor = cursor.max(skip.end);
-    }
-    if cursor < full_range.end {
-        output.push_str(&source[cursor..full_range.end]);
+    for included in included_ranges {
+        let slice = &source[included.start_byte..included.end_byte];
+        output.push_str(&strip_ranges_from_slice(
+            slice,
+            included.start_byte,
+            &skipped,
+        ));
     }
     output
 }
@@ -355,10 +364,7 @@ fn collect_plain_inline_text(root: Node<'_>, source: &str, full_range: ByteRange
 fn collect_heading_skipped_ranges(node: Node<'_>, skipped: &mut Vec<ByteRange<usize>>) {
     if matches!(
         node.kind(),
-        "code_span_delimiter"
-            | "emphasis_delimiter"
-            | "strikethrough_delimiter"
-            | "block_continuation"
+        "code_span_delimiter" | "emphasis_delimiter" | "strikethrough_delimiter"
     ) {
         skipped.push(node.start_byte()..node.end_byte());
         return;
@@ -398,6 +404,32 @@ fn assemble_headings(
             }
         })
         .collect()
+}
+
+fn build_prose_lines(
+    source: &str,
+    excluded_byte_ranges: &[ByteRange<usize>],
+    code_span_ranges: &[ByteRange<usize>],
+) -> Vec<TextSpan> {
+    let mut lines = Vec::new();
+    for line in split_lines_with_offsets(source) {
+        let overlaps = has_overlapping_range(
+            line.start..line.end.max(line.start + 1),
+            excluded_byte_ranges,
+        );
+        if is_inside_any_range(line.start, excluded_byte_ranges)
+            || (overlaps && !line.text.is_empty())
+        {
+            continue;
+        }
+        let text = strip_ranges_from_slice(line.text, line.start, code_span_ranges);
+        lines.push(TextSpan {
+            line: line.number,
+            column: 1,
+            text,
+        });
+    }
+    lines
 }
 
 #[cfg(test)]

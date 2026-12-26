@@ -2,10 +2,12 @@ use globset::GlobSet;
 use regex::Regex;
 
 use crate::engine::{
-    Diagnostic, FileTarget, FixedDiagnostic, LintEvent, NodeSelector, Rule, RuleContext,
+    Diagnostic, FileTarget, FixedDiagnostic, LintEvent, NodeEvent, NodeSelector, Rule, RuleContext,
     RuleDescriptor, Severity, Subscriptions,
 };
 use crate::parsers::markdown::TextSpan;
+
+use super::custom_rule::CustomRuleMeta;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeTextSelector {
@@ -30,32 +32,13 @@ impl NodeTextSelector {
 }
 
 pub struct RegexFileRule {
-    id: String,
-    severity: Severity,
-    message: String,
-    files: Option<GlobSet>,
+    meta: CustomRuleMeta,
     pattern: Regex,
 }
 
 impl RegexFileRule {
-    pub fn new(
-        id: String,
-        severity: Severity,
-        message: String,
-        files: Option<GlobSet>,
-        pattern: Regex,
-    ) -> Self {
-        Self {
-            id,
-            severity,
-            message,
-            files,
-            pattern,
-        }
-    }
-
-    fn matches_key(&self, normalized_key: &str) -> bool {
-        matches_optional_glob(&self.files, normalized_key)
+    pub fn new(meta: CustomRuleMeta, pattern: Regex) -> Self {
+        Self { meta, pattern }
     }
 
     fn find_matches(&self, content: &str) -> Vec<(usize, usize)> {
@@ -90,11 +73,12 @@ impl Rule for RegexFileRule {
     }
 
     fn matches_target(&self, target: &FileTarget<'_>) -> bool {
-        self.severity != Severity::Off && self.matches_key(target.match_key)
+        self.meta.severity != Severity::Off
+            && matches_optional_glob(&self.meta.files, target.match_key)
     }
 
     fn is_enabled(&self, _context: &RuleContext<'_>) -> bool {
-        self.severity != Severity::Off
+        self.meta.severity != Severity::Off
     }
 
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
@@ -106,9 +90,9 @@ impl Rule for RegexFileRule {
                 FixedDiagnostic {
                     line,
                     column,
-                    rule_id: &self.id,
-                    severity: self.severity,
-                    message: &self.message,
+                    rule_id: &self.meta.id,
+                    severity: self.meta.severity,
+                    message: &self.meta.message,
                 },
                 out,
             );
@@ -118,39 +102,46 @@ impl Rule for RegexFileRule {
 
 const COMMENT_SELECTORS: &[NodeSelector] = &[NodeSelector::Comment];
 
-pub struct NodeTextRuleSpec {
-    pub id: String,
-    pub severity: Severity,
-    pub message: String,
-    pub files: Option<GlobSet>,
-    pub selector: NodeTextSelector,
-    pub pattern: Regex,
-}
-
 pub struct NodeTextRule {
-    id: String,
-    severity: Severity,
-    message: String,
-    files: Option<GlobSet>,
+    meta: CustomRuleMeta,
     selector: NodeTextSelector,
     pattern: Regex,
 }
 
 impl NodeTextRule {
-    pub fn new(spec: NodeTextRuleSpec) -> Self {
+    pub fn new(meta: CustomRuleMeta, selector: NodeTextSelector, pattern: Regex) -> Self {
         Self {
-            id: spec.id,
-            severity: spec.severity,
-            message: spec.message,
-            files: spec.files,
-            selector: spec.selector,
-            pattern: spec.pattern,
+            meta,
+            selector,
+            pattern,
+        }
+    }
+
+    fn emit_span_matches(
+        &self,
+        spans: &[TextSpan],
+        context: &RuleContext<'_>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for span in spans {
+            for found in self.pattern.find_iter(&span.text) {
+                context.emit_fixed(
+                    FixedDiagnostic {
+                        line: span.line,
+                        column: span.column + found.start(),
+                        rule_id: &self.meta.id,
+                        severity: self.meta.severity,
+                        message: &self.meta.message,
+                    },
+                    out,
+                );
+            }
         }
     }
 
     fn emit_comment_matches(
         &self,
-        node_event: crate::engine::NodeEvent<'_>,
+        node_event: NodeEvent<'_>,
         context: &RuleContext<'_>,
         out: &mut Vec<Diagnostic>,
     ) {
@@ -169,34 +160,12 @@ impl NodeTextRule {
                 FixedDiagnostic {
                     line: start.row + 1 + node_event.line_offset + newline_count,
                     column,
-                    rule_id: &self.id,
-                    severity: self.severity,
-                    message: &self.message,
+                    rule_id: &self.meta.id,
+                    severity: self.meta.severity,
+                    message: &self.meta.message,
                 },
                 out,
             );
-        }
-    }
-
-    fn emit_span_matches(
-        &self,
-        spans: &[TextSpan],
-        context: &RuleContext<'_>,
-        out: &mut Vec<Diagnostic>,
-    ) {
-        for span in spans {
-            for found in self.pattern.find_iter(&span.text) {
-                context.emit_fixed(
-                    FixedDiagnostic {
-                        line: span.line,
-                        column: span.column + found.start(),
-                        rule_id: &self.id,
-                        severity: self.severity,
-                        message: &self.message,
-                    },
-                    out,
-                );
-            }
         }
     }
 }
@@ -221,7 +190,9 @@ impl Rule for NodeTextRule {
     }
 
     fn matches_target(&self, target: &FileTarget<'_>) -> bool {
-        if self.severity == Severity::Off || !matches_optional_glob(&self.files, target.match_key) {
+        if self.meta.severity == Severity::Off
+            || !matches_optional_glob(&self.meta.files, target.match_key)
+        {
             return false;
         }
         if self.selector == NodeTextSelector::Comment {
@@ -232,17 +203,17 @@ impl Rule for NodeTextRule {
     }
 
     fn is_enabled(&self, _context: &RuleContext<'_>) -> bool {
-        self.severity != Severity::Off
+        self.meta.severity != Severity::Off
     }
 
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
         match event {
-            LintEvent::Document(doc_event) => {
+            LintEvent::Document(document_event) => {
                 let spans = match self.selector {
-                    NodeTextSelector::Prose => &doc_event.document.prose_lines,
-                    NodeTextSelector::Heading => &doc_event.document.headings,
-                    NodeTextSelector::InlineCode => &doc_event.document.inline_code,
-                    NodeTextSelector::Link => &doc_event.document.links,
+                    NodeTextSelector::Prose => &document_event.document.prose_lines,
+                    NodeTextSelector::Heading => &document_event.document.headings,
+                    NodeTextSelector::InlineCode => &document_event.document.inline_code,
+                    NodeTextSelector::Link => &document_event.document.links,
                     NodeTextSelector::Comment => return,
                 };
                 self.emit_span_matches(spans, context, out);
@@ -272,6 +243,7 @@ mod tests {
 
     use crate::engine::{DocumentEvent, FileEvent, RuleCatalog, RuleOptions};
     use crate::parsers::markdown::parse_markdown;
+    use crate::parsers::{parse_source, rust::RUST};
     use crate::rules::custom_rule::{compile_custom_rules, CustomRuleSpec};
 
     use super::*;
@@ -353,12 +325,13 @@ Why it matters inside fence
                 "prose",
                 r"(?i)^\s*(?:>\s*)?(?:#+|\*\*|[-*]\s+\*\*)?\s*why\s+it\s+matters\b",
                 3,
+                1,
             ),
-            ("heading", "magic", 1),
-            ("inline_code", "foo_bar", 3),
-            ("link", "http://", 3),
+            ("heading", "magic", 1, 7),
+            ("inline_code", "foo_bar", 3, 30),
+            ("link", "http://", 3, 45),
         ];
-        for (selector, pattern, expected_line) in cases {
+        for (selector, pattern, expected_line, expected_column) in cases {
             let compiled = compile_custom_rules(vec![CustomRuleSpec {
                 id: format!("custom/{selector}"),
                 match_kind: "node_text".to_string(),
@@ -375,6 +348,61 @@ Why it matters inside fence
             compiled[0].on_event(event, &context, &mut out);
             assert_eq!(out.len(), 1, "selector={selector} out={out:?}");
             assert_eq!(out[0].line, expected_line, "selector={selector}");
+            assert_eq!(out[0].column, expected_column, "selector={selector}");
         }
+    }
+
+    #[test]
+    fn matches_comment_node_text_single_and_multiline_with_line_offset() {
+        let source = "fn demo() {\n  // marker_one\n  /* line one\n     marker_two */\n}\n";
+        let tree = parse_source(&RUST, source).unwrap();
+        let rule = compile_custom_rules(vec![CustomRuleSpec {
+            id: "custom/comment-marker".to_string(),
+            match_kind: "node_text".to_string(),
+            severity: Severity::Warn,
+            message: "comment hit".to_string(),
+            files: Vec::new(),
+            pattern: Some("marker_\\w+".to_string()),
+            selector: Some("comment".to_string()),
+            languages: Vec::new(),
+            query: None,
+        }])
+        .unwrap();
+        let catalog = RuleCatalog::default();
+        let options = RuleOptions::default();
+        let rule_map = HashMap::new();
+        let context = RuleContext::for_test(
+            Path::new("demo.rs"),
+            Some(&RUST),
+            &options,
+            &rule_map,
+            &catalog,
+        );
+        let mut out = Vec::new();
+        let mut queue = vec![tree.root_node()];
+        while let Some(node) = queue.pop() {
+            if matches!(node.kind(), "line_comment" | "block_comment") {
+                rule[0].on_event(
+                    LintEvent::NodeEnter(NodeEvent {
+                        selector: NodeSelector::Comment,
+                        node,
+                        bytes: source.as_bytes(),
+                        line_offset: 10,
+                    }),
+                    &context,
+                    &mut out,
+                );
+            }
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                queue.push(child);
+            }
+        }
+        out.sort_by_key(|diagnostic| (diagnostic.line, diagnostic.column));
+        let positions: Vec<(usize, usize)> = out
+            .iter()
+            .map(|diagnostic| (diagnostic.line, diagnostic.column))
+            .collect();
+        assert_eq!(positions, vec![(12, 6), (14, 6)]);
     }
 }

@@ -266,7 +266,7 @@ fn resolves_doc_files_and_deduplicates_uncited_importers() {
 
     let mut cited = HashSet::new();
     cited.insert(PathBuf::from("src/target.py"));
-    let uncited = graph.uncited_importers(&cited);
+    let uncited = graph.find_uncited_importers(&cited);
     assert_eq!(uncited.len(), 1);
     assert_eq!(uncited[0].caller, PathBuf::from("src/caller.py"));
     assert_eq!(uncited[0].line, 1);

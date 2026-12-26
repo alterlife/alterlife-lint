@@ -14,6 +14,12 @@ const CITATIONS_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
     TestScope::Enforced,
 )];
 
+enum CitationResolution {
+    ContainedFile(PathBuf),
+    OutsideRoot,
+    Missing,
+}
+
 pub struct ValidCitationsRule;
 
 impl Rule for ValidCitationsRule {
@@ -33,22 +39,22 @@ impl Rule for ValidCitationsRule {
     }
 
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
-        let LintEvent::Document(doc_event) = event else {
+        let LintEvent::Document(document_event) = event else {
             return;
         };
-        let md_opts = &context.options.markdown;
+        let markdown_options = &context.options.markdown;
         let base_root = context.workspace_root().or_else(|| context.path.parent());
-        for citation in &doc_event.document.citations {
+        for citation in &document_event.document.citations {
             if should_skip_target(
                 &citation.target,
-                &md_opts.skip_extensions,
-                &md_opts.skip_names,
+                &markdown_options.citation_skip_extensions,
+                &markdown_options.citation_skip_names,
             ) {
                 continue;
             }
             if let Some(reason) = validate_citation(citation, base_root, context.path) {
-                let message = match &md_opts.citations_message {
-                    Some(template) => format!("{template}: {reason}"),
+                let message = match &markdown_options.citations_message {
+                    Some(prefix) => format!("{prefix}: {reason}"),
                     None => reason,
                 };
                 context.emit(
@@ -79,13 +85,21 @@ fn validate_citation(
     workspace_root: Option<&Path>,
     doc_path: &Path,
 ) -> Option<String> {
-    let resolved = resolve_citation_path(&citation.target, workspace_root, doc_path)?;
-    if !resolved.exists() {
-        return Some(format!(
-            "Citation target '{}' does not exist",
-            citation.target
-        ));
-    }
+    let resolved = match resolve_citation_path(&citation.target, workspace_root, doc_path) {
+        CitationResolution::ContainedFile(path) => path,
+        CitationResolution::OutsideRoot => {
+            return Some(format!(
+                "Citation target '{}' resolves outside the workspace root",
+                citation.target
+            ));
+        }
+        CitationResolution::Missing => {
+            return Some(format!(
+                "Citation target '{}' does not exist",
+                citation.target
+            ));
+        }
+    };
     if !resolved.is_file() {
         return Some(format!(
             "Citation target '{}' is not a regular file",
@@ -111,23 +125,37 @@ fn resolve_citation_path(
     target: &str,
     workspace_root: Option<&Path>,
     doc_path: &Path,
-) -> Option<PathBuf> {
+) -> CitationResolution {
+    if Path::new(target).is_absolute() {
+        return CitationResolution::OutsideRoot;
+    }
+    let Some(canonical_root) = workspace_root
+        .or_else(|| doc_path.parent())
+        .and_then(|root| fs::canonicalize(root).ok())
+    else {
+        return CitationResolution::Missing;
+    };
     let stripped = target.trim_start_matches("./");
-    if let Some(root) = workspace_root {
-        let from_root = root.join(stripped);
-        if from_root.exists() {
-            return Some(from_root);
+    let candidates = [
+        workspace_root.map(|root| root.join(stripped)),
+        doc_path.parent().map(|parent| parent.join(stripped)),
+    ];
+    let mut saw_outside_root = false;
+    for candidate in candidates.into_iter().flatten() {
+        let Ok(canonical_candidate) = fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canonical_candidate.starts_with(&canonical_root) {
+            saw_outside_root = true;
+            continue;
         }
+        return CitationResolution::ContainedFile(canonical_candidate);
     }
-    if let Some(parent) = doc_path.parent() {
-        let from_doc = parent.join(stripped);
-        if from_doc.exists() {
-            return Some(from_doc);
-        }
+    if saw_outside_root {
+        CitationResolution::OutsideRoot
+    } else {
+        CitationResolution::Missing
     }
-    workspace_root
-        .map(|root| root.join(stripped))
-        .or_else(|| doc_path.parent().map(|parent| parent.join(stripped)))
 }
 
 fn check_line_bounds(
@@ -174,7 +202,7 @@ mod tests {
             &self.0
         }
 
-        fn warm(&self) -> io::Result<()> {
+        fn ensure_indexed(&self) -> io::Result<()> {
             Ok(())
         }
 
@@ -184,14 +212,20 @@ mod tests {
     }
 
     #[test]
-    fn validates_paths_bounds_skips_and_custom_message() {
+    fn validates_paths_bounds_skips_and_blocks_outside_root_targets() {
         let base = std::env::temp_dir().join("alterlife-lint-unit-valid-citations");
+        let outside = std::env::temp_dir().join("alterlife-lint-unit-citations-outside");
         let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
         fs::create_dir_all(base.join("src")).unwrap();
         fs::create_dir_all(base.join("dir.rs")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
         fs::write(base.join("src/a.rs"), "line1\nline2\nline3\n").unwrap();
+        let secret = outside.join("secret.rs");
+        fs::write(&secret, "secret\n").unwrap();
 
-        let source = "\
+        let source = format!(
+            "\
 src/a.rs:2
 src/a.rs:0
 src/a.rs:4
@@ -199,21 +233,24 @@ src/a.rs:3-1
 src/a.rs:2-5
 src/missing.rs:1
 dir.rs:1
+../alterlife-lint-unit-citations-outside/secret.rs:1
+{}:1
 img.png:1
 skip_me.rs:1
-";
+",
+            secret.display()
+        );
         let rules: Vec<Box<dyn Rule>> = vec![Box::new(ValidCitationsRule)];
         let catalog = RuleCatalog::from_rules(&rules);
-        let mut rule_map = HashMap::new();
-        rule_map.insert("markdown/valid-citations".to_string(), Severity::Error);
+        let rule_map = HashMap::from([("markdown/valid-citations".to_string(), Severity::Error)]);
         let mut options = RuleOptions::default();
-        options.markdown.skip_names = vec!["skip_me".to_string()];
+        options.markdown.citation_skip_names = vec!["skip_me".to_string()];
         options.markdown.citations_message = Some("Bad cite".to_string());
         let workspace = TestWorkspace(base.clone());
         let doc_path = base.join("README.md");
         let context = RuleContext::for_test(&doc_path, None, &options, &rule_map, &catalog)
             .with_workspace(&workspace);
-        let document = parse_markdown(source);
+        let document = parse_markdown(&source);
         let mut out = Vec::new();
         ValidCitationsRule.on_event(
             LintEvent::Document(DocumentEvent {
@@ -223,10 +260,13 @@ skip_me.rs:1
             &mut out,
         );
         let lines: Vec<usize> = out.iter().map(|diagnostic| diagnostic.line).collect();
-        assert_eq!(lines, vec![2, 3, 4, 5, 6, 7], "{out:?}");
+        assert_eq!(lines, vec![2, 3, 4, 5, 6, 7, 8, 9], "{out:?}");
+        assert!(out[6].message.contains("outside the workspace root"));
+        assert!(out[7].message.contains("outside the workspace root"));
         assert!(out
             .iter()
             .all(|diagnostic| diagnostic.message.starts_with("Bad cite:")));
         let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

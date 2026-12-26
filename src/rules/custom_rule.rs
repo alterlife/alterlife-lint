@@ -7,8 +7,15 @@ use crate::engine::{Rule, Severity};
 use crate::file_discovery::compile_glob_set;
 use crate::parsers::{parser_kind_from_name, ParserKind};
 
-use super::ast_query_rule::{AstQueryRule, AstQuerySpec};
-use super::regex_rule::{NodeTextRule, NodeTextRuleSpec, NodeTextSelector, RegexFileRule};
+use super::ast_query_rule::AstQueryRule;
+use super::pattern_rules::{NodeTextRule, NodeTextSelector, RegexFileRule};
+
+pub struct CustomRuleMeta {
+    pub id: String,
+    pub severity: Severity,
+    pub message: String,
+    pub files: Option<GlobSet>,
+}
 
 #[derive(Debug, Clone)]
 pub struct CustomRuleSpec {
@@ -62,10 +69,12 @@ fn compile_file_rule(spec: CustomRuleSpec, files: Option<GlobSet>) -> io::Result
     reject_field(&spec.id, "file", "query", spec.query.is_some())?;
     let pattern = compile_required_regex(&spec.id, spec.pattern)?;
     Ok(Box::new(RegexFileRule::new(
-        spec.id,
-        spec.severity,
-        spec.message,
-        files,
+        CustomRuleMeta {
+            id: spec.id,
+            severity: spec.severity,
+            message: spec.message,
+            files,
+        },
         pattern,
     )))
 }
@@ -100,14 +109,16 @@ fn compile_node_text_rule(
         )
     })?;
     let pattern = compile_required_regex(&spec.id, spec.pattern)?;
-    Ok(Box::new(NodeTextRule::new(NodeTextRuleSpec {
-        id: spec.id,
-        severity: spec.severity,
-        message: spec.message,
-        files,
+    Ok(Box::new(NodeTextRule::new(
+        CustomRuleMeta {
+            id: spec.id,
+            severity: spec.severity,
+            message: spec.message,
+            files,
+        },
         selector,
         pattern,
-    })))
+    )))
 }
 
 fn compile_ast_query_rule(
@@ -145,7 +156,7 @@ fn compile_ast_query_rule(
         parsed_languages.push(kind);
     }
     Ok(Box::new(AstQueryRule::compile(
-        AstQuerySpec {
+        CustomRuleMeta {
             id: spec.id,
             severity: spec.severity,
             message: spec.message,
@@ -192,7 +203,7 @@ mod tests {
             id: "custom/test".to_string(),
             match_kind: match_kind.to_string(),
             severity: Severity::Error,
-            message: "msg".to_string(),
+            message: "message".to_string(),
             files: Vec::new(),
             pattern: None,
             selector: None,

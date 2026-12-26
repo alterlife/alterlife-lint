@@ -197,7 +197,7 @@ fn runs_document_graph_node_text_and_ast_query_rules_end_to_end() {
     assert_eq!(ascii_hits.len(), 1, "{ascii_hits:?}");
     assert!(ascii_hits[0]["message"]
         .as_str()
-        .is_some_and(|msg| msg.contains("U+2014")));
+        .is_some_and(|message| message.contains("U+2014")));
 
     let astro_hit = entries
         .iter()

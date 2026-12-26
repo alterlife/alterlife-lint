@@ -168,7 +168,7 @@ impl WorkspaceIndex for LazyWorkspaceIndex {
         &self.root
     }
 
-    fn warm(&self) -> io::Result<()> {
+    fn ensure_indexed(&self) -> io::Result<()> {
         if self.graph.get().is_some() {
             return Ok(());
         }

@@ -29,14 +29,14 @@ impl Rule for RequireFrontmatterRule {
     }
 
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
-        let LintEvent::Document(doc_event) = event else {
+        let LintEvent::Document(document_event) = event else {
             return;
         };
         let keys = &context.options.markdown.frontmatter_keys;
         if keys.is_empty() {
             return;
         }
-        let Some(frontmatter) = &doc_event.document.frontmatter else {
+        let Some(frontmatter) = &document_event.document.frontmatter else {
             context.emit(
                 1,
                 1,

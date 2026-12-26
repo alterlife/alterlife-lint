@@ -9,8 +9,8 @@ pub mod identifier_naming;
 pub mod markdown_citations;
 pub mod markdown_frontmatter;
 mod naming_terms;
+pub mod pattern_rules;
 mod ref_scan;
-pub mod regex_rule;
 pub mod text_encoding;
 pub mod unused_code;
 

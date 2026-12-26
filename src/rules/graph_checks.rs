@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::engine::{
     Diagnostic, FileTarget, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions,
@@ -49,17 +49,17 @@ impl Rule for GraphChecksRule {
     }
 
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
-        let LintEvent::Document(doc_event) = event else {
+        let LintEvent::Document(document_event) = event else {
             return;
         };
         let Some(graph) = context.reference_graph() else {
             return;
         };
         if context.is_active("graph/uncited-importers") {
-            check_uncited_importers(doc_event.document, graph, context, out);
+            check_uncited_importers(document_event.document, graph, context, out);
         }
         if context.is_active("graph/unresolved-refs") {
-            check_unresolved_refs(doc_event.document, graph, context, out);
+            check_unresolved_refs(document_event.document, graph, context, out);
         }
     }
 }
@@ -80,7 +80,7 @@ fn check_uncited_importers(
     }
     let cited_files: HashSet<PathBuf> = cited_lines.keys().cloned().collect();
     let custom_prefix = context.options.graph.uncited_importers_message.as_deref();
-    for hit in graph.uncited_importers(&cited_files) {
+    for hit in graph.find_uncited_importers(&cited_files) {
         let doc_line = cited_lines.get(&hit.target).copied().unwrap_or(1);
         let detail = format!(
             "'{}' imports cited file '{}' (line {}) without being cited",
@@ -102,15 +102,19 @@ fn check_unresolved_refs(
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
-    let graph_opts = &context.options.graph;
-    let known_extensions = ref_extensions();
+    let graph_options = &context.options.graph;
+    let known_extensions = collect_reference_extensions();
     for span in &document.inline_code {
         let token = span.text.trim();
-        if should_ignore_token(token, &graph_opts.glossary, &graph_opts.allow) {
+        if should_ignore_token(
+            token,
+            &graph_options.unresolved_refs_glossary,
+            &graph_options.unresolved_refs_allow,
+        ) {
             continue;
         }
         if let Some(reason) = evaluate_inline_ref(token, &known_extensions, graph, context.path) {
-            let message = match &graph_opts.unresolved_refs_message {
+            let message = match &graph_options.unresolved_refs_message {
                 Some(prefix) => format!("{prefix}: {reason}"),
                 None => reason,
             };
@@ -129,7 +133,7 @@ fn evaluate_inline_ref(
     token: &str,
     known_extensions: &[&str],
     graph: &ReferenceGraph,
-    doc_path: &std::path::Path,
+    doc_path: &Path,
 ) -> Option<String> {
     if looks_like_path(token, known_extensions) {
         let path_part = strip_line_suffix(token);
@@ -144,7 +148,7 @@ fn evaluate_inline_ref(
     None
 }
 
-fn ref_extensions() -> Vec<&'static str> {
+fn collect_reference_extensions() -> Vec<&'static str> {
     let mut extensions = code_extensions();
     extensions.extend_from_slice(DOC_CONFIG_EXTENSIONS);
     extensions
@@ -208,5 +212,106 @@ fn extract_symbol_leaf(token: &str) -> &str {
 }
 
 #[cfg(test)]
-#[path = "graph_checks_tests.rs"]
-mod tests;
+mod tests {
+    use std::fs;
+    use std::io;
+
+    use globset::GlobSet;
+
+    use crate::engine::{DocumentEvent, RuleCatalog, RuleOptions, WorkspaceIndex};
+    use crate::parsers::markdown::parse_markdown;
+
+    use super::*;
+
+    struct BuiltWorkspace {
+        root: PathBuf,
+        graph: ReferenceGraph,
+    }
+
+    impl WorkspaceIndex for BuiltWorkspace {
+        fn root(&self) -> &Path {
+            &self.root
+        }
+
+        fn ensure_indexed(&self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn reference_graph(&self) -> Option<&ReferenceGraph> {
+            Some(&self.graph)
+        }
+    }
+
+    fn write_graph_fixture(base: &Path) -> (PathBuf, &'static str) {
+        let _ = fs::remove_dir_all(base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("src/target.py"), "def known_fn():\n    pass\n").unwrap();
+        fs::write(base.join("src/uncited.py"), "from target import known_fn\n").unwrap();
+        fs::write(base.join("src/cited.py"), "from target import known_fn\n").unwrap();
+        let doc_path = base.join("spec.md");
+        let source = "\
+See `src/target.py:1` and `src/cited.py:1`.
+Known `known_fn` and missing `missing_symbol` and `mod::MissingType`.
+Missing path `src/nope.py:3`, flag `--verbose`, url `https://example.com`, word `json`.
+Allowed `allowed_sym` and glossary `GlossaryTerm`.
+";
+        fs::write(&doc_path, source).unwrap();
+        (doc_path, source)
+    }
+
+    #[test]
+    fn reports_uncited_importers_and_unresolved_refs_respecting_allowlists() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-graph-checks");
+        let (doc_path, source) = write_graph_fixture(&base);
+
+        let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+        let workspace = BuiltWorkspace {
+            root: base.clone(),
+            graph,
+        };
+        let rules: Vec<Box<dyn Rule>> = vec![Box::new(GraphChecksRule)];
+        let catalog = RuleCatalog::from_rules(&rules);
+        let mut rule_map = HashMap::new();
+        rule_map.insert("graph/uncited-importers".to_string(), Severity::Warn);
+        rule_map.insert("graph/unresolved-refs".to_string(), Severity::Warn);
+        let mut options = RuleOptions::default();
+        options.graph.unresolved_refs_allow = vec!["allowed_sym".to_string()];
+        options.graph.unresolved_refs_glossary = vec!["GlossaryTerm".to_string()];
+        let context = RuleContext::for_test(&doc_path, None, &options, &rule_map, &catalog)
+            .with_workspace(&workspace);
+        let document = parse_markdown(source);
+        let mut out = Vec::new();
+        GraphChecksRule.on_event(
+            LintEvent::Document(DocumentEvent {
+                document: &document,
+            }),
+            &context,
+            &mut out,
+        );
+
+        let uncited: Vec<&Diagnostic> = out
+            .iter()
+            .filter(|diagnostic| diagnostic.rule == "graph/uncited-importers")
+            .collect();
+        assert_eq!(uncited.len(), 1, "{out:?}");
+        assert!(uncited[0].message.contains("src/uncited.py"));
+
+        let unresolved: Vec<&str> = out
+            .iter()
+            .filter(|diagnostic| diagnostic.rule == "graph/unresolved-refs")
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(unresolved.len(), 3, "{unresolved:?}");
+        assert!(unresolved
+            .iter()
+            .any(|message| message.contains("missing_symbol")));
+        assert!(unresolved
+            .iter()
+            .any(|message| message.contains("MissingType")));
+        assert!(unresolved
+            .iter()
+            .any(|message| message.contains("src/nope.py:3")));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}

@@ -83,10 +83,13 @@ impl RuleRegistry {
         self.rules.iter().any(|rule| rule.matches_target(target))
     }
 
-    pub fn has_document_rules(&self, target: &FileTarget<'_>) -> bool {
-        self.document_rules
-            .iter()
-            .any(|&index| self.rules[index].matches_target(target))
+    pub fn has_active_document_rules(&self, frame: &RuleFrame<'_>) -> bool {
+        let target = frame.plan.target_for(frame.is_markdown);
+        let context = RuleContext::new(frame, &self.catalog);
+        self.document_rules.iter().any(|&index| {
+            let rule = &self.rules[index];
+            rule.matches_target(&target) && rule.is_enabled(&context)
+        })
     }
 
     pub fn has_active_graph_rule(&self, frame: &RuleFrame<'_>) -> bool {
@@ -321,7 +324,7 @@ mod tests {
             in_tests: true,
             options: RuleOptions::default(),
         };
-        assert!(registry.matches_file(&plan.target()));
+        assert!(registry.matches_file(&plan.target_for(false)));
         let frame = RuleFrame {
             path: Path::new("notes.custom"),
             plan: &plan,
@@ -411,5 +414,82 @@ mod tests {
                 ("r/skipped", Severity::Review),
             ]
         );
+    }
+
+    struct DocumentToggleRule {
+        descriptors: [RuleDescriptor; 1],
+    }
+
+    impl Rule for DocumentToggleRule {
+        fn descriptors(&self) -> &[RuleDescriptor] {
+            &self.descriptors
+        }
+
+        fn subscriptions(&self) -> Subscriptions {
+            Subscriptions {
+                document: true,
+                ..Subscriptions::none()
+            }
+        }
+
+        fn matches_target(&self, target: &FileTarget<'_>) -> bool {
+            target.is_markdown
+        }
+
+        fn on_event(
+            &self,
+            _event: LintEvent<'_>,
+            _context: &RuleContext<'_>,
+            _out: &mut Vec<Diagnostic>,
+        ) {
+        }
+    }
+
+    #[test]
+    fn skips_document_parsing_when_all_document_rules_are_off() {
+        let builtin: Vec<Box<dyn Rule>> = vec![Box::new(DocumentToggleRule {
+            descriptors: [RuleDescriptor::builtin(
+                "markdown/demo",
+                Severity::Off,
+                Severity::Off,
+                TestScope::Enforced,
+            )],
+        })];
+        let catalog = RuleCatalog::from_rules(&builtin);
+        let off_rules = catalog.default_rules(Profile::Strict);
+        let registry = RuleRegistry::new(catalog, builtin, Vec::new());
+        let plan = FilePlan {
+            match_key: "README.md".to_string(),
+            rules: off_rules,
+            parser_override: None,
+            builtin_enabled: true,
+            in_tests: false,
+            options: RuleOptions::default(),
+        };
+        let off_frame = RuleFrame {
+            path: Path::new("README.md"),
+            plan: &plan,
+            language: None,
+            in_tests: false,
+            is_markdown: true,
+            workspace: None,
+        };
+        assert!(!registry.has_active_document_rules(&off_frame));
+
+        let mut on_rules = HashMap::new();
+        on_rules.insert("markdown/demo".to_string(), Severity::Warn);
+        let on_plan = FilePlan {
+            rules: on_rules,
+            ..plan
+        };
+        let on_frame = RuleFrame {
+            path: Path::new("README.md"),
+            plan: &on_plan,
+            language: None,
+            in_tests: false,
+            is_markdown: true,
+            workspace: None,
+        };
+        assert!(registry.has_active_document_rules(&on_frame));
     }
 }
