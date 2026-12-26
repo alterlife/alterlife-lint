@@ -12,6 +12,7 @@ mod config;
 mod discover;
 mod engine;
 mod file_discovery;
+mod import_resolve;
 mod parsers;
 mod reference_graph;
 mod rules;

@@ -6,13 +6,11 @@ use std::path::{Path, PathBuf};
 use globset::GlobSet;
 
 use crate::file_discovery::{collect_target_files, normalize_match_path, read_utf8_if_text};
+use crate::import_resolve::{resolve_import_target, WorkspaceLayout};
 use crate::parsers::symbol_sink::{ImportEntry, IndexSink};
-use crate::parsers::{
-    extractor_for, is_code_extension, is_supported_code_file, parse_source, resolve_source_units,
-};
+use crate::parsers::{extractor_for, is_supported_code_file, parse_source, resolve_source_units};
 
-const PACKAGE_ENTRY_STEMS: &[&str] = &["__init__", "index", "mod"];
-const MODULE_SEPARATORS: &[&str] = &[".", "::", "/"];
+const PYTHON_PROJECT_MARKERS: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImporterHit {
@@ -25,6 +23,10 @@ pub struct ImporterHit {
 
 pub struct ReferenceGraph {
     root: PathBuf,
+    code_files: HashSet<PathBuf>,
+    rust_crate_roots: HashSet<PathBuf>,
+    python_project_roots: HashSet<PathBuf>,
+    python_src_projects: HashSet<PathBuf>,
     imports_by_file: Vec<(PathBuf, Vec<ImportEntry>)>,
 }
 
@@ -36,9 +38,23 @@ impl ReferenceGraph {
             excludes,
             Some(&canonical_root),
         )?;
+        let mut code_files = HashSet::new();
+        let mut rust_crate_roots = HashSet::new();
+        let mut python_project_roots = HashSet::new();
+        let mut python_src_projects = initial_python_src_projects(&canonical_root);
         let mut imports_by_file = Vec::new();
         for file_path in files {
-            if !is_supported_code_file(&file_path) || is_symlink(&file_path) {
+            if is_symlink(&file_path) {
+                continue;
+            }
+            record_project_roots(
+                &file_path,
+                &canonical_root,
+                &mut rust_crate_roots,
+                &mut python_project_roots,
+                &mut python_src_projects,
+            )?;
+            if !is_supported_code_file(&file_path) {
                 continue;
             }
             let Some(source) = read_utf8_if_text(&file_path)? else {
@@ -46,35 +62,44 @@ impl ReferenceGraph {
             };
             let relative_path = lexical_relative_path(&file_path, &canonical_root)?;
             let imports = extract_file_imports(&file_path, &source);
+            code_files.insert(relative_path.clone());
             if !imports.is_empty() {
                 imports_by_file.push((relative_path, imports));
             }
         }
         Ok(Self {
             root: canonical_root,
+            code_files,
+            rust_crate_roots,
+            python_project_roots,
+            python_src_projects,
             imports_by_file,
         })
     }
 
     pub fn find_importers(&self, target_paths: &[PathBuf]) -> io::Result<Vec<ImporterHit>> {
-        let mut target_list = Vec::new();
         let mut target_set = HashSet::new();
         for target_path in target_paths {
             let relative = canonical_relative_path(target_path, &self.root)?;
-            if !is_supported_code_file(&relative) {
-                continue;
-            }
-            if target_set.insert(relative.clone()) {
-                target_list.push(relative);
+            if is_supported_code_file(&relative) {
+                target_set.insert(relative);
             }
         }
-        target_list.sort();
+        if target_set.is_empty() {
+            return Ok(Vec::new());
+        }
+        let layout = WorkspaceLayout {
+            code_files: &self.code_files,
+            rust_crate_roots: &self.rust_crate_roots,
+            python_project_roots: &self.python_project_roots,
+            python_src_projects: &self.python_src_projects,
+        };
         let mut hits = Vec::new();
         for (caller_path, imports) in &self.imports_by_file {
             if target_set.contains(caller_path) {
                 continue;
             }
-            collect_caller_hits(caller_path, imports, &target_list, &mut hits);
+            collect_caller_hits(caller_path, imports, &target_set, &layout, &mut hits);
         }
         hits.sort_by(|left, right| {
             left.target
@@ -86,6 +111,39 @@ impl ReferenceGraph {
         });
         Ok(hits)
     }
+}
+
+fn initial_python_src_projects(canonical_root: &Path) -> HashSet<PathBuf> {
+    let mut projects = HashSet::new();
+    if canonical_root.join("src").is_dir() {
+        projects.insert(PathBuf::new());
+    }
+    projects
+}
+
+fn record_project_roots(
+    file_path: &Path,
+    canonical_root: &Path,
+    rust_crate_roots: &mut HashSet<PathBuf>,
+    python_project_roots: &mut HashSet<PathBuf>,
+    python_src_projects: &mut HashSet<PathBuf>,
+) -> io::Result<()> {
+    let Some(file_name) = file_path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    let Some(parent) = file_path.parent() else {
+        return Ok(());
+    };
+    if file_name == "Cargo.toml" {
+        rust_crate_roots.insert(lexical_relative_path(parent, canonical_root)?);
+    } else if PYTHON_PROJECT_MARKERS.contains(&file_name) {
+        let relative_parent = lexical_relative_path(parent, canonical_root)?;
+        if parent.join("src").is_dir() {
+            python_src_projects.insert(relative_parent.clone());
+        }
+        python_project_roots.insert(relative_parent);
+    }
+    Ok(())
 }
 
 pub fn canonicalize_root(root: &Path) -> io::Result<PathBuf> {
@@ -160,14 +218,15 @@ fn extract_file_imports(path: &Path, source: &str) -> Vec<ImportEntry> {
 fn collect_caller_hits(
     caller_path: &Path,
     imports: &[ImportEntry],
-    targets: &[PathBuf],
+    target_set: &HashSet<PathBuf>,
+    layout: &WorkspaceLayout<'_>,
     hits: &mut Vec<ImporterHit>,
 ) {
     for import_entry in imports {
-        for target_path in targets {
-            if is_matching_import(import_entry, target_path) {
+        if let Some(resolved_target) = resolve_import_target(caller_path, import_entry, layout) {
+            if target_set.contains(&resolved_target) {
                 hits.push(ImporterHit {
-                    target: target_path.clone(),
+                    target: resolved_target,
                     caller: caller_path.to_path_buf(),
                     line: import_entry.line,
                     module: import_entry.module.clone(),
@@ -178,220 +237,71 @@ fn collect_caller_hits(
     }
 }
 
-fn is_matching_import(import_entry: &ImportEntry, target_relative: &Path) -> bool {
-    let stem = target_relative
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("");
-    let parent_name = target_relative
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|value| value.to_str())
-        .unwrap_or("");
-    let mut target_names = vec![stem];
-    if PACKAGE_ENTRY_STEMS.contains(&stem) && !parent_name.is_empty() {
-        target_names.push(parent_name);
-    }
-    if matches_exact_representation(&import_entry.module, target_relative, stem) {
-        return true;
-    }
-    let clean_module = strip_code_extension(&import_entry.module);
-    if matches_module_path(clean_module, &target_names) {
-        return true;
-    }
-    matches_parent_symbol(
-        clean_module,
-        import_entry.symbol.as_deref(),
-        parent_name,
-        &target_names,
-    )
-}
-
-fn matches_exact_representation(import_module: &str, target_relative: &Path, stem: &str) -> bool {
-    if import_module == stem {
-        return true;
-    }
-    let without_extension = target_relative.with_extension("");
-    let parts: Vec<&str> = without_extension
-        .components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect();
-    if parts.is_empty() {
-        return false;
-    }
-    MODULE_SEPARATORS
-        .iter()
-        .any(|separator| import_module == parts.join(separator))
-}
-
-fn strip_code_extension(module: &str) -> &str {
-    let Some((stem, extension)) = module.rsplit_once('.') else {
-        return module;
-    };
-    if stem.is_empty() || stem.ends_with('/') || stem.ends_with('.') {
-        return module;
-    }
-    if is_code_extension(&extension.to_ascii_lowercase()) {
-        stem
-    } else {
-        module
-    }
-}
-
-fn matches_module_path(clean_module: &str, target_names: &[&str]) -> bool {
-    target_names.iter().any(|name| {
-        if name.is_empty() {
-            return false;
-        }
-        clean_module == *name
-            || MODULE_SEPARATORS.iter().any(|separator| {
-                clean_module
-                    .strip_suffix(name)
-                    .is_some_and(|prefix| prefix.ends_with(separator))
-            })
-    })
-}
-
-fn matches_parent_symbol(
-    clean_module: &str,
-    import_symbol: Option<&str>,
-    parent_name: &str,
-    target_names: &[&str],
-) -> bool {
-    let Some(symbol) = import_symbol else {
-        return false;
-    };
-    if parent_name.is_empty() || !target_names.contains(&symbol) {
-        return false;
-    }
-    matches_module_path(clean_module, &[parent_name])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_import(module: &str, symbol: Option<&str>, line: usize) -> ImportEntry {
-        ImportEntry {
-            module: module.to_string(),
-            symbol: symbol.map(str::to_string),
-            line,
-        }
-    }
-
     #[test]
-    fn matches_module_paths_all_supported_extensions_and_parent_symbols() {
-        assert!(is_matching_import(
-            &sample_import("crate::auth", Some("login"), 1),
-            Path::new("src/auth/mod.rs")
-        ));
-        assert!(is_matching_import(
-            &sample_import("crate::auth::token", Some("Token"), 2),
-            Path::new("src/auth/token.rs")
-        ));
-        for (import_path, expected) in [
-            ("./kit.ts", "./kit"),
-            ("./kit.TS", "./kit"),
-            ("./kit.tsx", "./kit"),
-            ("./kit.mts", "./kit"),
-            ("./kit.cts", "./kit"),
-            ("./kit.js", "./kit"),
-            ("./kit.jsx", "./kit"),
-            ("./kit.mjs", "./kit"),
-            ("./kit.cjs", "./kit"),
-            ("../components/Card.astro", "../components/Card"),
-            ("./Modal.svelte", "./Modal"),
-            ("src/auth.rs", "src/auth"),
-            ("src/auth.py", "src/auth"),
-            (".rs", ".rs"),
-            ("./.ts", "./.ts"),
-            ("..py", "..py"),
-        ] {
-            assert_eq!(strip_code_extension(import_path), expected, "{import_path}");
-        }
-        assert!(is_matching_import(
-            &sample_import("../components/Card.astro", None, 3),
-            Path::new("components/Card.astro")
-        ));
-        assert!(is_matching_import(
-            &sample_import("./Modal.svelte", None, 3),
-            Path::new("components/Modal.svelte")
-        ));
-        assert!(is_matching_import(
-            &sample_import("./components", Some("index"), 4),
-            Path::new("src/components/index.tsx")
-        ));
-        assert!(is_matching_import(
-            &sample_import("pkg.utils", Some("helpers"), 5),
-            Path::new("pkg/utils/__init__.py")
-        ));
-        assert!(is_matching_import(
-            &sample_import(".auth", Some("login"), 6),
-            Path::new("auth/login.py")
-        ));
-        assert!(!is_matching_import(
-            &sample_import("dotenv", Some("config"), 7),
-            Path::new("config.py")
-        ));
-        assert!(is_matching_import(
-            &sample_import("config", Some("load"), 8),
-            Path::new("config.py")
-        ));
-        assert!(!is_matching_import(
-            &sample_import("unrelated", Some("value"), 9),
-            Path::new("src/auth/token.rs")
-        ));
-        assert!(!is_matching_import(
-            &sample_import("src/other", Some("token"), 10),
-            Path::new("src/auth/token.rs")
-        ));
-    }
-
-    #[test]
-    fn builds_graph_skipping_binary_and_sorts_multi_caller_hits() {
+    fn builds_graph_for_workspace_crates_and_python_src_layout() {
         let base = std::env::temp_dir().join("alterlife-lint-unit-reference-graph");
         let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("src/app")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(base.join("crates/sub/src")).unwrap();
+        fs::create_dir_all(base.join("py/src/mypkg")).unwrap();
 
-        let target = base.join("src/config.rs");
-        let nested_target = base.join("src/app/config.rs");
-        let caller_a = base.join("src/main.rs");
-        let caller_b = base.join("src/worker.rs");
-        fs::write(&target, "pub fn base() {}\n").unwrap();
-        fs::write(&nested_target, "pub fn load() {}\n").unwrap();
-        fs::write(&caller_a, "use crate::app::config::load;\n").unwrap();
+        fs::write(base.join("Cargo.toml"), "[workspace]\n").unwrap();
         fs::write(
-            &caller_b,
-            "use crate::config::base;\nuse crate::app::config::load;\n",
+            base.join("crates/sub/Cargo.toml"),
+            "[package]\nname = \"sub\"\n",
         )
         .unwrap();
-        fs::write(base.join("src/blob.py"), b"\x00\xff\xfe").unwrap();
+        fs::write(
+            base.join("py/pyproject.toml"),
+            "[project]\nname = \"mypkg\"\n",
+        )
+        .unwrap();
+
+        let root_config = base.join("src/config.rs");
+        let member_config = base.join("crates/sub/src/config.rs");
+        let py_auth = base.join("py/src/mypkg/auth.py");
+        fs::write(&root_config, "pub fn base() {}\n").unwrap();
+        fs::write(&member_config, "pub fn sub_cfg() {}\n").unwrap();
+        fs::write(base.join("src/main.rs"), "use crate::config::base;\n").unwrap();
+        fs::write(
+            base.join("crates/sub/src/lib.rs"),
+            "use crate::config::sub_cfg;\n",
+        )
+        .unwrap();
+        fs::write(&py_auth, "def login():\n    pass\n").unwrap();
+        fs::write(
+            base.join("py/src/mypkg/app.py"),
+            "from mypkg.auth import login\n",
+        )
+        .unwrap();
 
         let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
-        let forward_hits = graph
-            .find_importers(&[target.clone(), nested_target.clone()])
+
+        let hits = graph
+            .find_importers(&[root_config, member_config, py_auth])
             .unwrap();
-        let reverse_hits = graph.find_importers(&[nested_target, target]).unwrap();
-        assert_eq!(forward_hits, reverse_hits);
-        let summary: Vec<(String, String, usize)> = forward_hits
+        let summary: Vec<(String, String)> = hits
             .iter()
             .map(|hit| {
                 (
                     hit.target.to_string_lossy().into_owned(),
                     hit.caller.to_string_lossy().into_owned(),
-                    hit.line,
                 )
             })
             .collect();
         assert_eq!(
             summary,
             vec![
-                ("src/app/config.rs".into(), "src/main.rs".into(), 1),
-                ("src/app/config.rs".into(), "src/worker.rs".into(), 1),
-                ("src/app/config.rs".into(), "src/worker.rs".into(), 2),
-                ("src/config.rs".into(), "src/main.rs".into(), 1),
-                ("src/config.rs".into(), "src/worker.rs".into(), 1),
-                ("src/config.rs".into(), "src/worker.rs".into(), 2),
+                (
+                    "crates/sub/src/config.rs".into(),
+                    "crates/sub/src/lib.rs".into()
+                ),
+                ("py/src/mypkg/auth.py".into(), "py/src/mypkg/app.py".into()),
+                ("src/config.rs".into(), "src/main.rs".into()),
             ]
         );
         let _ = fs::remove_dir_all(&base);
@@ -439,5 +349,126 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn isolates_multi_project_python_roots_and_prefers_src_layout() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-reference-python-projects");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("services/alpha/src/app")).unwrap();
+        fs::create_dir_all(base.join("services/beta/src/app")).unwrap();
+        fs::write(
+            base.join("services/alpha/pyproject.toml"),
+            "[project]\nname = \"alpha\"\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("services/beta/pyproject.toml"),
+            "[project]\nname = \"beta\"\n",
+        )
+        .unwrap();
+
+        let alpha_auth = base.join("services/alpha/src/app/auth.py");
+        let beta_auth = base.join("services/beta/src/app/auth.py");
+        let alpha_outer_config = base.join("services/alpha/config.py");
+        let alpha_src_config = base.join("services/alpha/src/config.py");
+        fs::write(&alpha_auth, "def login():\n    pass\n").unwrap();
+        fs::write(&beta_auth, "def login():\n    pass\n").unwrap();
+        fs::write(&alpha_outer_config, "value = 'outer'\n").unwrap();
+        fs::write(&alpha_src_config, "value = 'inner'\n").unwrap();
+        fs::write(
+            base.join("services/alpha/src/app/main.py"),
+            "from app.auth import login\nfrom config import value\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("services/beta/src/app/main.py"),
+            "from app.auth import login\n",
+        )
+        .unwrap();
+
+        let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+        let hits = graph
+            .find_importers(&[alpha_auth, beta_auth, alpha_outer_config, alpha_src_config])
+            .unwrap();
+        let summary: Vec<(String, String)> = hits
+            .iter()
+            .map(|hit| {
+                (
+                    hit.target.to_string_lossy().into_owned(),
+                    hit.caller.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "services/alpha/src/app/auth.py".into(),
+                    "services/alpha/src/app/main.py".into(),
+                ),
+                (
+                    "services/alpha/src/config.py".into(),
+                    "services/alpha/src/app/main.py".into(),
+                ),
+                (
+                    "services/beta/src/app/auth.py".into(),
+                    "services/beta/src/app/main.py".into(),
+                ),
+            ]
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn skips_binary_files_deduplicates_targets_and_sorts_hits() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-reference-sort-binary");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+
+        let alpha = base.join("src/alpha.py");
+        let beta = base.join("src/beta.py");
+        fs::write(&alpha, "def alpha():\n    pass\n").unwrap();
+        fs::write(&beta, "def beta():\n    pass\n").unwrap();
+        fs::write(base.join("src/blob.py"), [0xff_u8, 0xfe, 0x00, 0x80]).unwrap();
+        fs::write(
+            base.join("src/z_caller.py"),
+            "from alpha import alpha\nfrom beta import beta\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/a_caller.py"),
+            "from beta import beta\nfrom alpha import alpha\nfrom alpha import alpha\n",
+        )
+        .unwrap();
+
+        let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+        let first_order = graph
+            .find_importers(&[beta.clone(), alpha.clone(), beta.clone()])
+            .unwrap();
+        let second_order = graph.find_importers(&[alpha.clone(), beta, alpha]).unwrap();
+        assert_eq!(first_order, second_order);
+
+        let summary: Vec<(&str, &str, usize)> = first_order
+            .iter()
+            .map(|hit| {
+                (
+                    hit.target.to_str().unwrap(),
+                    hit.caller.to_str().unwrap(),
+                    hit.line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("src/alpha.py", "src/a_caller.py", 2),
+                ("src/alpha.py", "src/a_caller.py", 3),
+                ("src/alpha.py", "src/z_caller.py", 1),
+                ("src/beta.py", "src/a_caller.py", 1),
+                ("src/beta.py", "src/z_caller.py", 2),
+            ]
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }
