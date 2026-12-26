@@ -12,7 +12,9 @@ mod config;
 mod discover;
 mod engine;
 mod file_discovery;
+mod import_resolve;
 mod parsers;
+mod reference_graph;
 mod rules;
 
 #[derive(Parser)]
@@ -60,6 +62,12 @@ enum Commands {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    FindImporters {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(required = true)]
+        targets: Vec<PathBuf>,
+    },
     Lint {
         #[arg(long, value_enum, default_value_t = LintFormat::Text)]
         format: LintFormat,
@@ -79,6 +87,7 @@ fn main() -> ExitCode {
             format: IndexFormat::Json,
             paths,
         } => run_index_command(&paths),
+        Commands::FindImporters { root, targets } => run_find_importers_command(&root, &targets),
         Commands::Lint {
             format,
             config: config_path,
@@ -101,6 +110,19 @@ fn run_index_command(paths: &[PathBuf]) -> ExitCode {
         }
         Err(error) => {
             eprintln!("Error indexing paths: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_find_importers_command(root: &Path, targets: &[PathBuf]) -> ExitCode {
+    match discover::importer_lookup::run_find_importers(root, targets) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Error finding importers: {error}");
             ExitCode::from(2)
         }
     }
