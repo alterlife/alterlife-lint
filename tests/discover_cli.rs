@@ -84,6 +84,39 @@ fn finds_polyglot_and_embedded_script_importers_with_expected_schema() {
 }
 
 #[test]
+fn resolves_caller_relative_imports_and_ignores_external_stdlib_collisions() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-relative");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(work_dir.join("src/app")).unwrap();
+    fs::create_dir_all(work_dir.join("pkg")).unwrap();
+
+    fs::write(work_dir.join("src/io.rs"), "pub fn read() {}\n").unwrap();
+    fs::write(
+        work_dir.join("src/main.rs"),
+        "use std::io::Error;\npub fn run() {}\n",
+    )
+    .unwrap();
+    fs::write(work_dir.join("src/app/index.ts"), "export const ok = 1;\n").unwrap();
+    fs::write(
+        work_dir.join("src/app/page.ts"),
+        "import { ok } from \".\";\nconsole.log(ok);\n",
+    )
+    .unwrap();
+    fs::write(work_dir.join("pkg/auth.py"), "def login():\n    pass\n").unwrap();
+    fs::write(work_dir.join("pkg/app.py"), "from . import auth\n").unwrap();
+
+    let hits =
+        run_find_importers_json(&work_dir, &["src/io.rs", "src/app/index.ts", "pkg/auth.py"]);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert_eq!(hits[0]["target"], "pkg/auth.py");
+    assert_eq!(hits[0]["caller"], "pkg/app.py");
+    assert_eq!(hits[1]["target"], "src/app/index.ts");
+    assert_eq!(hits[1]["caller"], "src/app/page.ts");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+#[test]
 fn excludes_other_targets_and_skips_non_code_targets_even_when_stems_collide() {
     let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-exclude");
     let _ = fs::remove_dir_all(&work_dir);

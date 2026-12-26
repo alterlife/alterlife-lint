@@ -6,13 +6,9 @@ use std::path::{Path, PathBuf};
 use globset::GlobSet;
 
 use crate::file_discovery::{collect_target_files, normalize_match_path, read_utf8_if_text};
+use crate::import_resolve::{resolve_import_targets, WorkspaceLayout};
 use crate::parsers::symbol_sink::{ImportEntry, IndexSink};
-use crate::parsers::{
-    extractor_for, is_code_extension, is_supported_code_file, parse_source, resolve_source_units,
-};
-
-const PACKAGE_ENTRY_STEMS: &[&str] = &["__init__", "index", "mod"];
-const MODULE_SEPARATORS: &[&str] = &[".", "::", "/"];
+use crate::parsers::{extractor_for, is_supported_code_file, parse_source, resolve_source_units};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImporterHit {
@@ -25,6 +21,8 @@ pub struct ImporterHit {
 
 pub struct ReferenceGraph {
     root: PathBuf,
+    code_files: HashSet<PathBuf>,
+    rust_crate_roots: HashSet<PathBuf>,
     imports_by_file: Vec<(PathBuf, Vec<ImportEntry>)>,
 }
 
@@ -36,9 +34,20 @@ impl ReferenceGraph {
             excludes,
             Some(&canonical_root),
         )?;
+        let mut code_files = HashSet::new();
+        let mut rust_crate_roots = HashSet::new();
         let mut imports_by_file = Vec::new();
         for file_path in files {
-            if !is_supported_code_file(&file_path) || is_symlink(&file_path) {
+            if is_symlink(&file_path) {
+                continue;
+            }
+            if file_path.file_name().and_then(|name| name.to_str()) == Some("Cargo.toml") {
+                if let Some(parent) = file_path.parent() {
+                    rust_crate_roots.insert(lexical_relative_path(parent, &canonical_root)?);
+                }
+                continue;
+            }
+            if !is_supported_code_file(&file_path) {
                 continue;
             }
             let Some(source) = read_utf8_if_text(&file_path)? else {
@@ -46,35 +55,37 @@ impl ReferenceGraph {
             };
             let relative_path = lexical_relative_path(&file_path, &canonical_root)?;
             let imports = extract_file_imports(&file_path, &source);
+            code_files.insert(relative_path.clone());
             if !imports.is_empty() {
                 imports_by_file.push((relative_path, imports));
             }
         }
         Ok(Self {
             root: canonical_root,
+            code_files,
+            rust_crate_roots,
             imports_by_file,
         })
     }
 
     pub fn find_importers(&self, target_paths: &[PathBuf]) -> io::Result<Vec<ImporterHit>> {
-        let mut target_list = Vec::new();
         let mut target_set = HashSet::new();
         for target_path in target_paths {
             let relative = canonical_relative_path(target_path, &self.root)?;
-            if !is_supported_code_file(&relative) {
-                continue;
-            }
-            if target_set.insert(relative.clone()) {
-                target_list.push(relative);
+            if is_supported_code_file(&relative) {
+                target_set.insert(relative);
             }
         }
-        target_list.sort();
+        let layout = WorkspaceLayout {
+            code_files: &self.code_files,
+            rust_crate_roots: &self.rust_crate_roots,
+        };
         let mut hits = Vec::new();
         for (caller_path, imports) in &self.imports_by_file {
             if target_set.contains(caller_path) {
                 continue;
             }
-            collect_caller_hits(caller_path, imports, &target_list, &mut hits);
+            collect_caller_hits(caller_path, imports, &target_set, &layout, &mut hits);
         }
         hits.sort_by(|left, right| {
             left.target
@@ -160,14 +171,15 @@ fn extract_file_imports(path: &Path, source: &str) -> Vec<ImportEntry> {
 fn collect_caller_hits(
     caller_path: &Path,
     imports: &[ImportEntry],
-    targets: &[PathBuf],
+    target_set: &HashSet<PathBuf>,
+    layout: &WorkspaceLayout<'_>,
     hits: &mut Vec<ImporterHit>,
 ) {
     for import_entry in imports {
-        for target_path in targets {
-            if is_matching_import(import_entry, target_path) {
+        for resolved_target in resolve_import_targets(caller_path, import_entry, layout) {
+            if target_set.contains(&resolved_target) {
                 hits.push(ImporterHit {
-                    target: target_path.clone(),
+                    target: resolved_target,
                     caller: caller_path.to_path_buf(),
                     line: import_entry.line,
                     module: import_entry.module.clone(),
@@ -178,202 +190,41 @@ fn collect_caller_hits(
     }
 }
 
-fn is_matching_import(import_entry: &ImportEntry, target_relative: &Path) -> bool {
-    let stem = target_relative
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("");
-    let parent_name = target_relative
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|value| value.to_str())
-        .unwrap_or("");
-    let mut target_names = vec![stem];
-    if PACKAGE_ENTRY_STEMS.contains(&stem) && !parent_name.is_empty() {
-        target_names.push(parent_name);
-    }
-    if matches_exact_representation(&import_entry.module, target_relative, stem) {
-        return true;
-    }
-    let clean_module = strip_code_extension(&import_entry.module);
-    if matches_module_path(clean_module, &target_names) {
-        return true;
-    }
-    matches_parent_symbol(
-        clean_module,
-        import_entry.symbol.as_deref(),
-        parent_name,
-        &target_names,
-    )
-}
-
-fn matches_exact_representation(import_module: &str, target_relative: &Path, stem: &str) -> bool {
-    if import_module == stem {
-        return true;
-    }
-    let without_extension = target_relative.with_extension("");
-    let parts: Vec<&str> = without_extension
-        .components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect();
-    if parts.is_empty() {
-        return false;
-    }
-    MODULE_SEPARATORS
-        .iter()
-        .any(|separator| import_module == parts.join(separator))
-}
-
-fn strip_code_extension(module: &str) -> &str {
-    let Some((stem, extension)) = module.rsplit_once('.') else {
-        return module;
-    };
-    if stem.is_empty() || stem.ends_with('/') || stem.ends_with('.') {
-        return module;
-    }
-    if is_code_extension(&extension.to_ascii_lowercase()) {
-        stem
-    } else {
-        module
-    }
-}
-
-fn matches_module_path(clean_module: &str, target_names: &[&str]) -> bool {
-    target_names.iter().any(|name| {
-        if name.is_empty() {
-            return false;
-        }
-        clean_module == *name
-            || MODULE_SEPARATORS.iter().any(|separator| {
-                clean_module
-                    .strip_suffix(name)
-                    .is_some_and(|prefix| prefix.ends_with(separator))
-            })
-    })
-}
-
-fn matches_parent_symbol(
-    clean_module: &str,
-    import_symbol: Option<&str>,
-    parent_name: &str,
-    target_names: &[&str],
-) -> bool {
-    let Some(symbol) = import_symbol else {
-        return false;
-    };
-    if parent_name.is_empty() || !target_names.contains(&symbol) {
-        return false;
-    }
-    matches_module_path(clean_module, &[parent_name])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_import(module: &str, symbol: Option<&str>, line: usize) -> ImportEntry {
-        ImportEntry {
-            module: module.to_string(),
-            symbol: symbol.map(str::to_string),
-            line,
-        }
-    }
-
     #[test]
-    fn matches_module_paths_all_supported_extensions_and_parent_symbols() {
-        assert!(is_matching_import(
-            &sample_import("crate::auth", Some("login"), 1),
-            Path::new("src/auth/mod.rs")
-        ));
-        assert!(is_matching_import(
-            &sample_import("crate::auth::token", Some("Token"), 2),
-            Path::new("src/auth/token.rs")
-        ));
-        for (import_path, expected) in [
-            ("./kit.ts", "./kit"),
-            ("./kit.TS", "./kit"),
-            ("./kit.tsx", "./kit"),
-            ("./kit.mts", "./kit"),
-            ("./kit.cts", "./kit"),
-            ("./kit.js", "./kit"),
-            ("./kit.jsx", "./kit"),
-            ("./kit.mjs", "./kit"),
-            ("./kit.cjs", "./kit"),
-            ("../components/Card.astro", "../components/Card"),
-            ("./Modal.svelte", "./Modal"),
-            ("src/auth.rs", "src/auth"),
-            ("src/auth.py", "src/auth"),
-            (".rs", ".rs"),
-            ("./.ts", "./.ts"),
-            ("..py", "..py"),
-        ] {
-            assert_eq!(strip_code_extension(import_path), expected, "{import_path}");
-        }
-        assert!(is_matching_import(
-            &sample_import("../components/Card.astro", None, 3),
-            Path::new("components/Card.astro")
-        ));
-        assert!(is_matching_import(
-            &sample_import("./Modal.svelte", None, 3),
-            Path::new("components/Modal.svelte")
-        ));
-        assert!(is_matching_import(
-            &sample_import("./components", Some("index"), 4),
-            Path::new("src/components/index.tsx")
-        ));
-        assert!(is_matching_import(
-            &sample_import("pkg.utils", Some("helpers"), 5),
-            Path::new("pkg/utils/__init__.py")
-        ));
-        assert!(is_matching_import(
-            &sample_import(".auth", Some("login"), 6),
-            Path::new("auth/login.py")
-        ));
-        assert!(!is_matching_import(
-            &sample_import("dotenv", Some("config"), 7),
-            Path::new("config.py")
-        ));
-        assert!(is_matching_import(
-            &sample_import("config", Some("load"), 8),
-            Path::new("config.py")
-        ));
-        assert!(!is_matching_import(
-            &sample_import("unrelated", Some("value"), 9),
-            Path::new("src/auth/token.rs")
-        ));
-        assert!(!is_matching_import(
-            &sample_import("src/other", Some("token"), 10),
-            Path::new("src/auth/token.rs")
-        ));
-    }
-
-    #[test]
-    fn builds_graph_skipping_binary_and_sorts_multi_caller_hits() {
+    fn builds_graph_resolves_exact_targets_and_skips_unrelated_collisions() {
         let base = std::env::temp_dir().join("alterlife-lint-unit-reference-graph");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("src/app")).unwrap();
 
         let target = base.join("src/config.rs");
         let nested_target = base.join("src/app/config.rs");
+        let io_target = base.join("src/io.rs");
         let caller_a = base.join("src/main.rs");
         let caller_b = base.join("src/worker.rs");
         fs::write(&target, "pub fn base() {}\n").unwrap();
         fs::write(&nested_target, "pub fn load() {}\n").unwrap();
-        fs::write(&caller_a, "use crate::app::config::load;\n").unwrap();
+        fs::write(&io_target, "pub fn read() {}\n").unwrap();
+        fs::write(
+            &caller_a,
+            "use std::io::Error;\nuse crate::app::config::load;\n",
+        )
+        .unwrap();
         fs::write(
             &caller_b,
-            "use crate::config::base;\nuse crate::app::config::load;\n",
+            "use crate::config;\nuse crate::app::config::load;\n",
         )
         .unwrap();
         fs::write(base.join("src/blob.py"), b"\x00\xff\xfe").unwrap();
 
         let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
-        let forward_hits = graph
-            .find_importers(&[target.clone(), nested_target.clone()])
+        let hits = graph
+            .find_importers(&[target, nested_target, io_target])
             .unwrap();
-        let reverse_hits = graph.find_importers(&[nested_target, target]).unwrap();
-        assert_eq!(forward_hits, reverse_hits);
-        let summary: Vec<(String, String, usize)> = forward_hits
+        let summary: Vec<(String, String, usize)> = hits
             .iter()
             .map(|hit| {
                 (
@@ -386,12 +237,9 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("src/app/config.rs".into(), "src/main.rs".into(), 1),
-                ("src/app/config.rs".into(), "src/worker.rs".into(), 1),
+                ("src/app/config.rs".into(), "src/main.rs".into(), 2),
                 ("src/app/config.rs".into(), "src/worker.rs".into(), 2),
-                ("src/config.rs".into(), "src/main.rs".into(), 1),
                 ("src/config.rs".into(), "src/worker.rs".into(), 1),
-                ("src/config.rs".into(), "src/worker.rs".into(), 2),
             ]
         );
         let _ = fs::remove_dir_all(&base);
