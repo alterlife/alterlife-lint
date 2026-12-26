@@ -84,19 +84,22 @@ fn finds_polyglot_and_embedded_script_importers_with_expected_schema() {
 }
 
 #[test]
-fn excludes_other_targets_and_returns_empty_for_non_code_targets() {
+fn excludes_other_targets_and_skips_non_code_targets_even_when_stems_collide() {
     let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-exclude");
     let _ = fs::remove_dir_all(&work_dir);
     fs::create_dir_all(work_dir.join("src")).unwrap();
+    fs::create_dir_all(work_dir.join("docs")).unwrap();
 
     fs::write(work_dir.join("src/a.py"), "def alpha():\n    pass\n").unwrap();
     fs::write(work_dir.join("src/b.py"), "from src.a import alpha\n").unwrap();
-    fs::write(work_dir.join("README.md"), "# docs\n").unwrap();
+    fs::write(work_dir.join("src/rules.rs"), "pub fn check() {}\n").unwrap();
+    fs::write(work_dir.join("src/main.rs"), "mod rules;\n").unwrap();
+    fs::write(work_dir.join("docs/rules.md"), "# rules\n").unwrap();
 
     let excluded = run_find_importers_json(&work_dir, &["src/a.py", "src/b.py"]);
     assert!(excluded.is_empty(), "{excluded:?}");
 
-    let doc_hits = run_find_importers_json(&work_dir, &["README.md"]);
+    let doc_hits = run_find_importers_json(&work_dir, &["docs/rules.md"]);
     assert!(doc_hits.is_empty(), "{doc_hits:?}");
 
     let _ = fs::remove_dir_all(&work_dir);

@@ -97,7 +97,8 @@ mod tests {
             &[PathBuf::from("src/auth.rs"), file.clone()],
         )
         .unwrap();
-        assert_eq!(resolved[0], resolved[1]);
+        let canonical_file = fs::canonicalize(&file).unwrap();
+        assert_eq!(resolved, vec![canonical_file.clone(), canonical_file]);
 
         let missing =
             resolve_targets(&canonical_base, &[PathBuf::from("src/missing.rs")]).unwrap_err();
