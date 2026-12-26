@@ -228,7 +228,7 @@ fn strip_code_extension(module: &str) -> &str {
     let Some((stem, extension)) = module.rsplit_once('.') else {
         return module;
     };
-    if stem.is_empty() || stem.ends_with('/') {
+    if stem.is_empty() || stem.ends_with('/') || stem.ends_with('.') {
         return module;
     }
     if is_code_extension(&extension.to_ascii_lowercase()) {
@@ -289,30 +289,34 @@ mod tests {
             &sample_import("crate::auth::token", Some("Token"), 2),
             Path::new("src/auth/token.rs")
         ));
-        for import_path in [
-            "./kit.ts",
-            "./kit.TS",
-            "./kit.mts",
-            "./kit.cts",
-            "./kit.mjs",
-            "./kit.cjs",
-            "../components/Card.astro",
-            "./Modal.svelte",
+        for (import_path, expected) in [
+            ("./kit.ts", "./kit"),
+            ("./kit.TS", "./kit"),
+            ("./kit.tsx", "./kit"),
+            ("./kit.mts", "./kit"),
+            ("./kit.cts", "./kit"),
+            ("./kit.js", "./kit"),
+            ("./kit.jsx", "./kit"),
+            ("./kit.mjs", "./kit"),
+            ("./kit.cjs", "./kit"),
+            ("../components/Card.astro", "../components/Card"),
+            ("./Modal.svelte", "./Modal"),
+            ("src/auth.rs", "src/auth"),
+            ("src/auth.py", "src/auth"),
+            (".rs", ".rs"),
+            ("./.ts", "./.ts"),
+            ("..py", "..py"),
         ] {
-            let target = if import_path.ends_with(".astro") {
-                Path::new("components/Card.astro")
-            } else if import_path.ends_with(".svelte") {
-                Path::new("components/Modal.svelte")
-            } else {
-                let extension = import_path.rsplit_once('.').unwrap().1.to_ascii_lowercase();
-                assert_eq!(strip_code_extension(import_path), "./kit", "{extension}");
-                continue;
-            };
-            assert!(
-                is_matching_import(&sample_import(import_path, None, 3), target),
-                "{import_path}"
-            );
+            assert_eq!(strip_code_extension(import_path), expected, "{import_path}");
         }
+        assert!(is_matching_import(
+            &sample_import("../components/Card.astro", None, 3),
+            Path::new("components/Card.astro")
+        ));
+        assert!(is_matching_import(
+            &sample_import("./Modal.svelte", None, 3),
+            Path::new("components/Modal.svelte")
+        ));
         assert!(is_matching_import(
             &sample_import("./components", Some("index"), 4),
             Path::new("src/components/index.tsx")
@@ -341,33 +345,27 @@ mod tests {
             &sample_import("src/other", Some("token"), 10),
             Path::new("src/auth/token.rs")
         ));
-        assert_eq!(strip_code_extension(".rs"), ".rs");
-        assert_eq!(strip_code_extension("./.ts"), "./.ts");
     }
 
     #[test]
-    fn builds_graph_skipping_binary_and_handles_missing_and_outside_targets() {
+    fn builds_graph_skipping_binary_and_sorts_multi_caller_hits() {
         let base = std::env::temp_dir().join("alterlife-lint-unit-reference-graph");
-        let outside = std::env::temp_dir().join("alterlife-lint-unit-reference-outside");
         let _ = fs::remove_dir_all(&base);
-        let _ = fs::remove_dir_all(&outside);
         fs::create_dir_all(base.join("src/app")).unwrap();
-        fs::create_dir_all(&outside).unwrap();
 
         let target = base.join("src/config.rs");
         let nested_target = base.join("src/app/config.rs");
-        let caller = base.join("src/main.rs");
-        let external_file = outside.join("shared.py");
+        let caller_a = base.join("src/main.rs");
+        let caller_b = base.join("src/worker.rs");
         fs::write(&target, "pub fn base() {}\n").unwrap();
         fs::write(&nested_target, "pub fn load() {}\n").unwrap();
-        fs::write(&caller, "use crate::app::config::load;\n").unwrap();
-        fs::write(&external_file, "value = 1\n").unwrap();
+        fs::write(&caller_a, "use crate::app::config::load;\n").unwrap();
+        fs::write(
+            &caller_b,
+            "use crate::config::base;\nuse crate::app::config::load;\n",
+        )
+        .unwrap();
         fs::write(base.join("src/blob.py"), b"\x00\xff\xfe").unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&external_file, base.join("src/ext_link.py")).unwrap();
-            std::os::unix::fs::symlink(&caller, base.join("src/alias_main.rs")).unwrap();
-        }
 
         let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
         let forward_hits = graph
@@ -375,13 +373,56 @@ mod tests {
             .unwrap();
         let reverse_hits = graph.find_importers(&[nested_target, target]).unwrap();
         assert_eq!(forward_hits, reverse_hits);
+        let summary: Vec<(String, String, usize)> = forward_hits
+            .iter()
+            .map(|hit| {
+                (
+                    hit.target.to_string_lossy().into_owned(),
+                    hit.caller.to_string_lossy().into_owned(),
+                    hit.line,
+                )
+            })
+            .collect();
         assert_eq!(
-            forward_hits
-                .iter()
-                .map(|hit| hit.target.to_string_lossy().into_owned())
-                .collect::<Vec<_>>(),
-            vec!["src/app/config.rs", "src/config.rs"]
+            summary,
+            vec![
+                ("src/app/config.rs".into(), "src/main.rs".into(), 1),
+                ("src/app/config.rs".into(), "src/worker.rs".into(), 1),
+                ("src/app/config.rs".into(), "src/worker.rs".into(), 2),
+                ("src/config.rs".into(), "src/main.rs".into(), 1),
+                ("src/config.rs".into(), "src/worker.rs".into(), 1),
+                ("src/config.rs".into(), "src/worker.rs".into(), 2),
+            ]
         );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn skips_symlinks_and_rejects_missing_or_outside_targets() {
+        let base = std::env::temp_dir().join("alterlife-lint-unit-reference-symlinks");
+        let outside = std::env::temp_dir().join("alterlife-lint-unit-reference-outside");
+        let _ = fs::remove_dir_all(&base);
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let target = base.join("src/config.rs");
+        let caller = base.join("src/main.rs");
+        let external_file = outside.join("shared.rs");
+        fs::write(&target, "pub fn base() {}\n").unwrap();
+        fs::write(&caller, "use crate::config::base;\n").unwrap();
+        fs::write(&external_file, "use crate::config::base;\n").unwrap();
+        let external_link = base.join("src/ext_link.rs");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&external_file, &external_link).unwrap();
+            std::os::unix::fs::symlink(&caller, base.join("src/alias_main.rs")).unwrap();
+        }
+
+        let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+        let hits = graph.find_importers(std::slice::from_ref(&target)).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].caller, PathBuf::from("src/main.rs"));
 
         let missing_error = graph
             .find_importers(&[PathBuf::from("src/missing.rs")])
@@ -390,6 +431,11 @@ mod tests {
 
         let outside_error = graph.find_importers(&[external_file]).unwrap_err();
         assert_eq!(outside_error.kind(), io::ErrorKind::InvalidInput);
+        #[cfg(unix)]
+        {
+            let link_error = graph.find_importers(&[external_link]).unwrap_err();
+            assert_eq!(link_error.kind(), io::ErrorKind::InvalidInput);
+        }
 
         let _ = fs::remove_dir_all(&base);
         let _ = fs::remove_dir_all(&outside);
