@@ -4,6 +4,7 @@
 
 - **`lint`**: parses supported source files and Markdown documents with Tree-sitter, checks files against configurable rules (`text/*`, `complexity/*`, `hygiene/*`, `naming/*`, `markdown/*`, `graph/*`), and runs custom rules (`[[custom_rules]]` with `match = "file"`, `"node_text"`, or `"ast_query"`).
 - **`index`**: parses supported source files with Tree-sitter and prints top-level symbols and imports as JSON.
+- **`find-importers`**: resolves imports across a workspace and prints files that import one or more target files as JSON.
 - **`find-symbols`**: looks up exact symbol definitions across a workspace and prints matching locations as JSON.
 
 See [docs/rules.md](docs/rules.md) for the rule list and defaults.
@@ -55,6 +56,8 @@ cargo install --git https://github.com/alterlife/alterlife-lint
 
 ### `lint`
 
+Checks source files, Markdown documents, and configured text files against built-in and custom rules, reporting diagnostics as text or JSON.
+
 `--profile strict` is the default (`error` on all 22 code/text/hygiene/naming rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/allowed-chars`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`. The 4 `markdown/*` and `graph/*` rules default to `off` in both profiles until explicitly enabled.
 
 ```sh
@@ -75,6 +78,8 @@ Severities in `alterlife-lint.toml`: `error` (fails CI), `warn` (likely issue, e
 
 ### `index`
 
+Parses supported code files with Tree-sitter and prints each file's top-level imports and symbol definitions as JSON.
+
 ```sh
 alterlife-lint index src/
 ```
@@ -89,7 +94,33 @@ alterlife-lint index src/
 ]
 ```
 
+Exits `0` on success or `2` if a path does not exist.
+
+### `find-importers`
+
+Scans a workspace under `--root` and prints every supported source file that imports one or more target files as JSON.
+
+```sh
+alterlife-lint find-importers --root . src/auth.ts
+```
+
+```json
+[
+  {
+    "target": "src/auth.ts",
+    "caller": "src/router.ts",
+    "line": 1,
+    "module": "./auth",
+    "symbol": "verifyToken"
+  }
+]
+```
+
+Prints `[]` with exit code `0` when no importers match. Exits `2` for a missing or non-directory `--root`, or a missing, non-file, or outside-root target. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), and excludes other passed target files from the results.
+
 ### `find-symbols`
+
+Searches supported code files under `--root` for exact symbol definition names and prints matching locations as JSON.
 
 ```sh
 alterlife-lint find-symbols --root . --name verifyToken --name createRouter
