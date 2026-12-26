@@ -1,5 +1,7 @@
 use std::io;
 
+use serde::Deserialize;
+
 use crate::engine::{AllowedCharsOptions, GraphOptions, MarkdownOptions, RuleOptions};
 
 const VALID_UNICODE_CATEGORIES: &[&str] = &[
@@ -9,6 +11,14 @@ const VALID_UNICODE_CATEGORIES: &[&str] = &[
 
 const MAX_UNICODE_SCALAR: u32 = 0x10_FFFF;
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AllowedCharsBlockSpec {
+    pub allow_doc_unicode: Option<bool>,
+    pub allow_ranges: Option<Vec<[u32; 2]>>,
+    pub allow_categories: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct AllowedCharsOverrides {
     pub allow_doc_unicode: Option<bool>,
@@ -17,21 +27,17 @@ pub(super) struct AllowedCharsOverrides {
 }
 
 impl AllowedCharsOverrides {
-    pub(super) fn compile(
-        allow_doc_unicode: Option<bool>,
-        allow_ranges: Option<Vec<[u32; 2]>>,
-        allow_categories: Option<Vec<String>>,
-    ) -> io::Result<Self> {
-        let validated_ranges = match allow_ranges {
+    pub(super) fn compile(spec: AllowedCharsBlockSpec) -> io::Result<Self> {
+        let validated_ranges = match spec.allow_ranges {
             Some(ranges) => Some(validate_unicode_codepoint_ranges(ranges)?),
             None => None,
         };
-        let validated_categories = match allow_categories {
+        let validated_categories = match spec.allow_categories {
             Some(categories) => Some(validate_unicode_categories(categories)?),
             None => None,
         };
         Ok(Self {
-            allow_doc_unicode,
+            allow_doc_unicode: spec.allow_doc_unicode,
             allow_ranges: validated_ranges,
             allow_categories: validated_categories,
         })
@@ -50,12 +56,13 @@ impl AllowedCharsOverrides {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct MarkdownRuleOverrides {
     pub frontmatter_keys: Option<Vec<String>>,
     pub line_refs_message: Option<String>,
-    pub line_ref_skip_extensions: Option<Vec<String>>,
-    pub line_ref_skip_names: Option<Vec<String>>,
+    pub line_refs_skip_extensions: Option<Vec<String>>,
+    pub line_refs_skip_names: Option<Vec<String>>,
 }
 
 impl MarkdownRuleOverrides {
@@ -66,16 +73,17 @@ impl MarkdownRuleOverrides {
         if let Some(ref message) = self.line_refs_message {
             target.line_refs_message = Some(message.clone());
         }
-        if let Some(ref extensions) = self.line_ref_skip_extensions {
-            target.line_ref_skip_extensions = extensions.clone();
+        if let Some(ref extensions) = self.line_refs_skip_extensions {
+            target.line_refs_skip_extensions = extensions.clone();
         }
-        if let Some(ref names) = self.line_ref_skip_names {
-            target.line_ref_skip_names = names.clone();
+        if let Some(ref names) = self.line_refs_skip_names {
+            target.line_refs_skip_names = names.clone();
         }
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct GraphRuleOverrides {
     pub uncited_importers_message: Option<String>,
     pub unresolved_refs_message: Option<String>,
@@ -121,7 +129,7 @@ fn validate_unicode_codepoint_ranges(ranges: Vec<[u32; 2]>) -> io::Result<Vec<(u
         if start > end || end > MAX_UNICODE_SCALAR {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Invalid allow_char_ranges entry [{start}, {end}]"),
+                format!("Invalid allowed_chars.allow_ranges entry [{start}, {end}]"),
             ));
         }
         validated.push((start, end));
@@ -134,7 +142,9 @@ fn validate_unicode_categories(categories: Vec<String>) -> io::Result<Vec<String
         if !VALID_UNICODE_CATEGORIES.contains(&category.as_str()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Invalid Unicode general category '{category}' in allow_char_categories"),
+                format!(
+                    "Invalid Unicode general category '{category}' in allowed_chars.allow_categories"
+                ),
             ));
         }
     }

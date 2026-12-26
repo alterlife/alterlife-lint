@@ -8,7 +8,7 @@ use super::catalog::RuleCatalog;
 use super::registry::RuleFrame;
 use super::types::{
     Diagnostic, FileTarget, LintEvent, RuleDescriptor, RuleOptions, Severity, Subscriptions,
-    WorkspaceIndex,
+    WorkspaceIndex, WorkspaceRequirement,
 };
 
 pub struct FixedDiagnostic<'a> {
@@ -190,12 +190,8 @@ pub trait Rule: Sync {
         target.builtin_enabled
     }
 
-    fn is_graph_rule(&self) -> bool {
-        false
-    }
-
-    fn is_file_index_rule(&self) -> bool {
-        false
+    fn workspace_requirement(&self) -> WorkspaceRequirement {
+        WorkspaceRequirement::None
     }
 
     fn is_enabled(&self, context: &RuleContext<'_>) -> bool {

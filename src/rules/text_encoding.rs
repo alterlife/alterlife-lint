@@ -363,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn honors_allow_char_ranges_and_categories() {
+    fn honors_allowed_chars_ranges_and_categories() {
         let catalog = test_catalog();
         let rules = catalog.default_rules(Profile::Strict);
         let mut options = RuleOptions::default();

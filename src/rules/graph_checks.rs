@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::engine::{
     Diagnostic, FileTarget, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions,
-    TestScope,
+    TestScope, WorkspaceRequirement,
 };
 use crate::parsers::markdown::MarkdownDocument;
 use crate::parsers::{code_extensions, is_supported_code_file};
@@ -44,8 +44,8 @@ impl Rule for GraphChecksRule {
         target.is_markdown
     }
 
-    fn is_graph_rule(&self) -> bool {
-        true
+    fn workspace_requirement(&self) -> WorkspaceRequirement {
+        WorkspaceRequirement::ReferenceGraph
     }
 
     fn on_event(&self, event: LintEvent<'_>, context: &RuleContext<'_>, out: &mut Vec<Diagnostic>) {
@@ -71,10 +71,10 @@ fn check_uncited_importers(
     out: &mut Vec<Diagnostic>,
 ) {
     let mut cited_lines: HashMap<PathBuf, usize> = HashMap::new();
-    for citation in &document.citations {
-        if let Some(resolved) = graph.resolve_existing_file(context.path, &citation.target) {
+    for line_ref in &document.line_refs {
+        if let Some(resolved) = graph.resolve_existing_file(context.path, &line_ref.target) {
             if is_supported_code_file(&resolved) {
-                cited_lines.entry(resolved).or_insert(citation.line);
+                cited_lines.entry(resolved).or_insert(line_ref.line);
             }
         }
     }
@@ -182,6 +182,11 @@ fn looks_like_path(token: &str, extensions: &[&str]) -> bool {
 }
 
 fn strip_line_suffix(token: &str) -> &str {
+    if let Some((prefix, suffix)) = token.rsplit_once('#') {
+        if is_hash_line_anchor(suffix) {
+            return prefix;
+        }
+    }
     let Some((prefix, suffix)) = token.rsplit_once(':') else {
         return token;
     };
@@ -194,6 +199,23 @@ fn strip_line_suffix(token: &str) -> &str {
     } else {
         token
     }
+}
+
+fn is_hash_line_anchor(suffix: &str) -> bool {
+    let Some(rest) = suffix.strip_prefix('L') else {
+        return false;
+    };
+    match rest.split_once('-') {
+        Some((start, end)) => {
+            let end_digits = end.strip_prefix('L').unwrap_or(end);
+            is_ascii_digits(start) && is_ascii_digits(end_digits)
+        }
+        None => is_ascii_digits(rest),
+    }
+}
+
+fn is_ascii_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn looks_like_symbol(token: &str) -> bool {
@@ -233,7 +255,7 @@ mod tests {
             &self.root
         }
 
-        fn ensure_indexed(&self) -> io::Result<()> {
+        fn ensure_graph_indexed(&self) -> io::Result<()> {
             Ok(())
         }
 
@@ -250,9 +272,9 @@ mod tests {
         fs::write(base.join("src/cited.py"), "from target import known_fn\n").unwrap();
         let doc_path = base.join("spec.md");
         let source = "\
-See `src/target.py:1` and `src/cited.py:1`.
+See `src/target.py:1`, `src/target.py#L1-L2`, and `src/cited.py:1`.
 Known `known_fn` and missing `missing_symbol` and `mod::MissingType`.
-Missing path `src/nope.py:3`, flag `--verbose`, url `https://example.com`, word `json`.
+Missing path `src/nope.py:3`, `src/nope.py#L1`, flag `--verbose`, url `https://example.com`, word `json`.
 Allowed `allowed_sym` and glossary `GlossaryTerm`.
 ";
         fs::write(&doc_path, source).unwrap();
@@ -301,7 +323,7 @@ Allowed `allowed_sym` and glossary `GlossaryTerm`.
             .filter(|diagnostic| diagnostic.rule == "graph/unresolved-refs")
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
-        assert_eq!(unresolved.len(), 3, "{unresolved:?}");
+        assert_eq!(unresolved.len(), 4, "{unresolved:?}");
         assert!(unresolved
             .iter()
             .any(|message| message.contains("missing_symbol")));
@@ -311,6 +333,9 @@ Allowed `allowed_sym` and glossary `GlossaryTerm`.
         assert!(unresolved
             .iter()
             .any(|message| message.contains("src/nope.py:3")));
+        assert!(unresolved
+            .iter()
+            .any(|message| message.contains("src/nope.py#L1")));
 
         let _ = fs::remove_dir_all(&base);
     }

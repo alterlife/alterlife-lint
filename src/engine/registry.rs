@@ -4,7 +4,9 @@ use crate::parsers::LintLanguage;
 
 use super::catalog::RuleCatalog;
 use super::rule::{Rule, RuleContext};
-use super::types::{Diagnostic, FilePlan, FileTarget, LintEvent, NodeSelector, WorkspaceIndex};
+use super::types::{
+    Diagnostic, FilePlan, FileTarget, LintEvent, NodeSelector, WorkspaceIndex, WorkspaceRequirement,
+};
 
 pub struct RuleFrame<'a> {
     pub path: &'a Path,
@@ -83,31 +85,21 @@ impl RuleRegistry {
         self.rules.iter().any(|rule| rule.matches_target(target))
     }
 
-    pub fn has_active_document_rules(&self, frame: &RuleFrame<'_>) -> bool {
+    pub fn document_requirement(&self, frame: &RuleFrame<'_>) -> WorkspaceRequirement {
         let target = frame.plan.target_for(frame.is_markdown);
         let context = RuleContext::new(frame, &self.catalog);
-        self.document_rules.iter().any(|&index| {
+        let mut required = WorkspaceRequirement::None;
+        for &index in &self.document_rules {
             let rule = &self.rules[index];
-            rule.matches_target(&target) && rule.is_enabled(&context)
-        })
-    }
-
-    pub fn has_active_graph_rule(&self, frame: &RuleFrame<'_>) -> bool {
-        let target = frame.plan.target_for(frame.is_markdown);
-        let context = RuleContext::new(frame, &self.catalog);
-        self.document_rules.iter().any(|&index| {
-            let rule = &self.rules[index];
-            rule.is_graph_rule() && rule.matches_target(&target) && rule.is_enabled(&context)
-        })
-    }
-
-    pub fn has_active_file_index_rule(&self, frame: &RuleFrame<'_>) -> bool {
-        let target = frame.plan.target_for(frame.is_markdown);
-        let context = RuleContext::new(frame, &self.catalog);
-        self.document_rules.iter().any(|&index| {
-            let rule = &self.rules[index];
-            rule.is_file_index_rule() && rule.matches_target(&target) && rule.is_enabled(&context)
-        })
+            if !rule.matches_target(&target) || !rule.is_enabled(&context) {
+                continue;
+            }
+            let rule_need = rule
+                .workspace_requirement()
+                .max(WorkspaceRequirement::ParseOnly);
+            required = required.max(rule_need);
+        }
+        required
     }
 
     pub fn dispatch(&self, event: LintEvent<'_>, frame: &RuleFrame<'_>, out: &mut Vec<Diagnostic>) {
@@ -483,7 +475,10 @@ mod tests {
             is_markdown: true,
             workspace: None,
         };
-        assert!(!registry.has_active_document_rules(&off_frame));
+        assert_eq!(
+            registry.document_requirement(&off_frame),
+            WorkspaceRequirement::None
+        );
 
         let mut on_rules = HashMap::new();
         on_rules.insert("markdown/demo".to_string(), Severity::Warn);
@@ -499,6 +494,9 @@ mod tests {
             is_markdown: true,
             workspace: None,
         };
-        assert!(registry.has_active_document_rules(&on_frame));
+        assert_eq!(
+            registry.document_requirement(&on_frame),
+            WorkspaceRequirement::ParseOnly
+        );
     }
 }

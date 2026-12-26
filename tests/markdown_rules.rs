@@ -15,15 +15,19 @@ fn exits_two_for_invalid_unicode_and_custom_rule_configs() {
     let cases = [
         (
             "reversed_range.toml",
-            "[[config]]\nfiles = [\"**/*.md\"]\nallow_char_ranges = [[8212, 8211]]\n",
+            "[[config]]\nfiles = [\"**/*.md\"]\n[config.allowed_chars]\nallow_ranges = [[8212, 8211]]\n",
         ),
         (
             "overflow_range.toml",
-            "[[config]]\nfiles = [\"**/*.md\"]\nallow_char_ranges = [[0, 2000000]]\n",
+            "[[config]]\nfiles = [\"**/*.md\"]\n[config.allowed_chars]\nallow_ranges = [[0, 2000000]]\n",
         ),
         (
             "bad_category.toml",
-            "[[config]]\nfiles = [\"**/*.md\"]\nallow_char_categories = [\"Xx\"]\n",
+            "[[config]]\nfiles = [\"**/*.md\"]\n[config.allowed_chars]\nallow_categories = [\"Xx\"]\n",
+        ),
+        (
+            "flat_legacy_key.toml",
+            "[[config]]\nfiles = [\"**/*.md\"]\nfrontmatter_keys = [\"name\"]\n",
         ),
         (
             "bogus_match.toml",
@@ -74,12 +78,17 @@ const E2E_CONFIG: &str = "\
 
 [[config]]
 files = [\"**/*.md\"]
-allow_char_ranges = [[8211, 8211]]
-allow_char_categories = [\"So\"]
+[config.allowed_chars]
+allow_ranges = [[8211, 8211]]
+allow_categories = [\"So\"]
+[config.graph]
+unresolved_refs_glossary = [\"GlossaryTerm\"]
+unresolved_refs_allow = [\"allowed_sym\"]
 
 [[config]]
 files = [\"**/SKILL.md\"]
 rules = { \"markdown/require-frontmatter\" = \"error\" }
+[config.markdown]
 frontmatter_keys = [\"name\", \"description\"]
 
 [[custom_rules]]
@@ -139,7 +148,7 @@ fn write_e2e_workspace(work_dir: &std::path::Path) -> PathBuf {
         "\
 # Guide
 
-> **Why it matters:** inspect `src/helper.rs:1` and `missing_symbol`.
+> **Why it matters:** inspect `src/helper.rs:1`, `GlossaryTerm`, `allowed_sym`, and `missing_symbol`.
 Bad cite: src/helper.rs:99
 Unicode range \u{2013} and symbol \u{00A9} pass; em-dash \u{2014} fails.
 ",
@@ -190,12 +199,21 @@ fn runs_document_graph_node_text_and_ast_query_rules_end_to_end() {
         );
     }
 
-    let ascii_hits: Vec<&serde_json::Value> = entries
+    let unresolved_hits: Vec<&serde_json::Value> = entries
+        .iter()
+        .filter(|entry| entry["rule"] == "graph/unresolved-refs")
+        .collect();
+    assert_eq!(unresolved_hits.len(), 1, "{unresolved_hits:?}");
+    assert!(unresolved_hits[0]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("missing_symbol")));
+
+    let allowed_char_hits: Vec<&serde_json::Value> = entries
         .iter()
         .filter(|entry| entry["rule"] == "text/allowed-chars")
         .collect();
-    assert_eq!(ascii_hits.len(), 1, "{ascii_hits:?}");
-    assert!(ascii_hits[0]["message"]
+    assert_eq!(allowed_char_hits.len(), 1, "{allowed_char_hits:?}");
+    assert!(allowed_char_hits[0]["message"]
         .as_str()
         .is_some_and(|message| message.contains("U+2014")));
 
@@ -206,4 +224,86 @@ fn runs_document_graph_node_text_and_ast_query_rules_end_to_end() {
     assert_eq!(astro_hit["line"], 2);
 
     let _ = fs::remove_dir_all(&work_dir);
+}
+
+fn write_file_index_fixture(work_dir: &std::path::Path, outside_dir: &std::path::Path) -> PathBuf {
+    let _ = fs::remove_dir_all(work_dir);
+    let _ = fs::remove_dir_all(outside_dir);
+    fs::create_dir_all(work_dir.join("src")).unwrap();
+    fs::create_dir_all(work_dir.join("ignored")).unwrap();
+    fs::create_dir_all(outside_dir).unwrap();
+
+    fs::write(work_dir.join("src/tracked.rs"), "pub fn ok() {}\n").unwrap();
+    fs::write(work_dir.join("ignored/secret.rs"), "pub fn hidden() {}\n").unwrap();
+    fs::write(outside_dir.join("escape.rs"), "pub fn secret() {}\n").unwrap();
+    #[cfg(unix)]
+    let symlink_line = {
+        std::os::unix::fs::symlink(outside_dir.join("escape.rs"), work_dir.join("src/link.rs"))
+            .unwrap();
+        "Symlink ref: src/link.rs:1\n"
+    };
+    #[cfg(not(unix))]
+    let symlink_line = "";
+    fs::write(
+        work_dir.join("README.md"),
+        format!("Tracked ref: src/tracked.rs:1\nIgnored ref: ignored/secret.rs:1\n{symlink_line}"),
+    )
+    .unwrap();
+    let config_path = work_dir.join("lint.toml");
+    fs::write(
+        &config_path,
+        "ignores = [\"ignored/**\"]\n\n[rules]\n\"markdown/valid-line-refs\" = \"error\"\n",
+    )
+    .unwrap();
+    config_path
+}
+
+#[test]
+fn validates_line_refs_with_file_index_only_when_graph_rules_are_off() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-md-file-index-only");
+    let outside_dir = std::env::temp_dir().join("alterlife-lint-test-md-file-index-outside");
+    let config_path = write_file_index_fixture(&work_dir, &outside_dir);
+
+    let output = Command::new(bin_path())
+        .args(["lint", "--format", "json", "--config"])
+        .arg(&config_path)
+        .arg(&work_dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let line_ref_hits: Vec<&serde_json::Value> = parsed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["rule"] == "markdown/valid-line-refs")
+        .collect();
+    let ignored_hit = line_ref_hits
+        .iter()
+        .find(|entry| entry["line"] == 2)
+        .expect("ignored/secret.rs should be flagged");
+    assert!(ignored_hit["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("ignored or excluded")));
+    #[cfg(unix)]
+    {
+        assert_eq!(line_ref_hits.len(), 2, "{line_ref_hits:?}");
+        let symlink_hit = line_ref_hits
+            .iter()
+            .find(|entry| entry["line"] == 3)
+            .expect("src/link.rs should be flagged");
+        assert!(symlink_hit["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("outside the workspace root")));
+    }
+    #[cfg(not(unix))]
+    assert_eq!(line_ref_hits.len(), 1, "{line_ref_hits:?}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+    let _ = fs::remove_dir_all(&outside_dir);
 }

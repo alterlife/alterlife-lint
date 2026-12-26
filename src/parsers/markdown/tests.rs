@@ -31,11 +31,20 @@ src/fenced.rs:1
         .prose_lines
         .iter()
         .any(|span| span.text == "Body  and [link](./other.md)."));
-    assert!(closed.citations.is_empty(), "{:?}", closed.citations);
+    assert!(closed.line_refs.is_empty(), "{:?}", closed.line_refs);
 
     let unclosed = parse_markdown("---\nname: demo\nBody text.\n");
     assert!(!unclosed.frontmatter.unwrap().closed);
     assert!(unclosed.prose_lines.is_empty());
+
+    let thematic_break = parse_markdown("---\n\n# Heading After Break\n\nBody text.\n");
+    assert!(thematic_break.frontmatter.is_none());
+    assert_eq!(thematic_break.headings.len(), 1);
+    assert_eq!(thematic_break.headings[0].text, "Heading After Break");
+    assert!(thematic_break
+        .prose_lines
+        .iter()
+        .any(|span| span.text == "Body text."));
 
     assert!(parse_markdown("# Title\n\nPlain body.\n")
         .frontmatter
@@ -101,15 +110,15 @@ After\u{00A0}src/nbsp.rs:7
 ";
     let parsed = parse_markdown(doc);
     let summary: Vec<(&str, usize, Option<usize>, usize, usize)> = parsed
-        .citations
+        .line_refs
         .iter()
-        .map(|citation| {
+        .map(|line_ref| {
             (
-                citation.target.as_str(),
-                citation.start_line,
-                citation.end_line,
-                citation.line,
-                citation.column,
+                line_ref.target.as_str(),
+                line_ref.start_line,
+                line_ref.end_line,
+                line_ref.line,
+                line_ref.column,
             )
         })
         .collect();
@@ -150,18 +159,19 @@ Use `alpha` and `` beta ``.
 fn parses_scoped_paths_extensionless_files_and_link_anchors_while_skipping_prose_colons() {
     let doc = "\
 Check @scope/pkg/index.ts:10, Makefile:5, scripts/build:3, and src/a+b.rs:2.
-Ignore note:1, step:2, [remote](https://example.com/a.rs#L10), and [frag](#L4).
+Check .gitignore:3 and .env:1.
+Ignore note:1, step:2, 127.0.0.1:8080, v1.2.3:4, [remote](https://example.com/a.rs#L10), and [frag](#L4).
 Link [local](src/file.rs#L10-L12) and [single](src/other.rs#L7).
 ";
     let parsed = parse_markdown(doc);
     let summary: Vec<(&str, usize, Option<usize>)> = parsed
-        .citations
+        .line_refs
         .iter()
-        .map(|citation| {
+        .map(|line_ref| {
             (
-                citation.target.as_str(),
-                citation.start_line,
-                citation.end_line,
+                line_ref.target.as_str(),
+                line_ref.start_line,
+                line_ref.end_line,
             )
         })
         .collect();
@@ -172,8 +182,19 @@ Link [local](src/file.rs#L10-L12) and [single](src/other.rs#L7).
             ("Makefile", 5, None),
             ("scripts/build", 3, None),
             ("src/a+b.rs", 2, None),
+            (".gitignore", 3, None),
+            (".env", 1, None),
             ("src/file.rs", 10, Some(12)),
             ("src/other.rs", 7, None),
         ]
     );
+}
+
+#[test]
+fn aligns_heading_content_and_angle_bracketed_link_columns() {
+    let doc = "#   Heading Text\n\nSee [doc](<./guide.md>).\n";
+    let parsed = parse_markdown(doc);
+    assert_eq!(parsed.headings[0].column, 5);
+    assert_eq!(parsed.links[0].text, "./guide.md");
+    assert_eq!(parsed.links[0].column, 12);
 }

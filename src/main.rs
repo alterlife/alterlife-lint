@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -10,8 +9,8 @@ use globset::GlobSet;
 
 use crate::config::{CustomRuleConfig, LintConfig};
 use crate::engine::{LintReport, Profile, RuleCatalog, RuleRegistry, WorkspaceIndex};
-use crate::file_discovery::{collect_target_files, normalize_match_path};
-use crate::reference_graph::{canonicalize_root, ReferenceGraph};
+use crate::file_discovery::collect_target_files;
+use crate::reference_graph::{canonicalize_root, collect_tracked_files, ReferenceGraph};
 use crate::rules::custom_rule::{compile_custom_rules, CustomRuleSpec};
 
 mod config;
@@ -172,7 +171,7 @@ impl WorkspaceIndex for LazyWorkspaceIndex {
         &self.root
     }
 
-    fn ensure_indexed(&self) -> io::Result<()> {
+    fn ensure_graph_indexed(&self) -> io::Result<()> {
         if self.graph.get().is_some() {
             return Ok(());
         }
@@ -186,22 +185,7 @@ impl WorkspaceIndex for LazyWorkspaceIndex {
             return Ok(());
         }
         let canonical_root = canonicalize_root(&self.root)?;
-        let files = collect_target_files(
-            std::slice::from_ref(&canonical_root),
-            &self.excludes,
-            Some(&canonical_root),
-        )?;
-        let mut tracked = HashSet::with_capacity(files.len());
-        for file_path in files {
-            let is_symlink = fs::symlink_metadata(&file_path)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink());
-            if is_symlink {
-                continue;
-            }
-            if let Ok(relative) = file_path.strip_prefix(&canonical_root) {
-                tracked.insert(PathBuf::from(normalize_match_path(relative)));
-            }
-        }
+        let tracked = collect_tracked_files(&canonical_root, &self.excludes)?;
         let _ = self.tracked_files.set(tracked);
         Ok(())
     }

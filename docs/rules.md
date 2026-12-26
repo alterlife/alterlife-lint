@@ -43,3 +43,17 @@ Back to [README](../README.md) for install, supported languages, native linter e
 | [`naming/vague-id`](rules/naming.md#namingvague-id) | `error` / `warn` | -- | enforced | Flags placeholder names (`data`, `result`, `item`, `val`, `tmp`, `obj`, ...) |
 | [`naming/abbreviated-id`](rules/naming.md#namingabbreviated-id) | `error` / `warn` | -- | enforced | Flags abbreviated names (`cfg`, `ctx`, `diag`, `err`, `msg`, ...) |
 | [`naming/single-letter-id`](rules/naming.md#namingsingle-letter-id) | `error` / `warn` | -- | enforced | Flags 1-letter bindings except `_`; emits `review` for `i`/`j`/`k` in `for` loop headers |
+
+## [Markdown](rules/markdown.md)
+
+| Rule | Strict / Standard | Default | In Tests | Summary |
+|---|---|---|---|---|
+| [`markdown/require-frontmatter`](rules/markdown.md#markdownrequire-frontmatter) | `off` / `off` | -- | enforced | Requires closed YAML frontmatter and configured `frontmatter_keys` |
+| [`markdown/valid-line-refs`](rules/markdown.md#markdownvalid-line-refs) | `off` / `off` | -- | enforced | Checks `path:line[-end]` and `#L` link anchors stay inside root, tracked, UTF-8, and in bounds |
+
+## [Graph](rules/graph.md)
+
+| Rule | Strict / Standard | Default | In Tests | Summary |
+|---|---|---|---|---|
+| [`graph/uncited-importers`](rules/graph.md#graphuncited-importers) | `off` / `off` | -- | enforced | Flags workspace files that import a cited code file without being cited in the same document |
+| [`graph/unresolved-refs`](rules/graph.md#graphunresolved-refs) | `off` / `off` | -- | enforced | Flags inline-code path and symbol tokens missing from the workspace `ReferenceGraph` |

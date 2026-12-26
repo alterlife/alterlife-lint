@@ -1,5 +1,5 @@
-mod citations;
 mod frontmatter;
+mod line_refs;
 mod source_lines;
 
 use std::ops::Range as ByteRange;
@@ -7,8 +7,8 @@ use std::ops::Range as ByteRange;
 use tree_sitter::{Node, Parser, Range as TsRange, Tree};
 use tree_sitter_md::{INLINE_LANGUAGE, LANGUAGE};
 
-use citations::extract_citations;
 use frontmatter::extract_frontmatter;
+use line_refs::extract_line_refs;
 use source_lines::{
     byte_offset_to_line_column, has_overlapping_range, is_inside_any_range, is_range_covered,
     split_lines_with_offsets, strip_angle_brackets, strip_ranges_from_slice,
@@ -31,7 +31,7 @@ pub struct TextSpan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CitationSpan {
+pub struct LineRefSpan {
     pub target: String,
     pub start_line: usize,
     pub end_line: Option<usize>,
@@ -46,7 +46,7 @@ pub struct MarkdownDocument {
     pub headings: Vec<TextSpan>,
     pub inline_code: Vec<TextSpan>,
     pub links: Vec<TextSpan>,
-    pub citations: Vec<CitationSpan>,
+    pub line_refs: Vec<LineRefSpan>,
 }
 
 struct InlineContentTarget {
@@ -89,7 +89,7 @@ pub fn parse_markdown(source: &str) -> MarkdownDocument {
     let mut links = blocks.links;
     links.extend(inline.links);
     links.sort_by_key(|span| (span.line, span.column));
-    let citations = extract_citations(
+    let line_refs = extract_line_refs(
         source,
         &blocks.excluded_byte_ranges,
         &inline.code_span_ranges,
@@ -102,7 +102,7 @@ pub fn parse_markdown(source: &str) -> MarkdownDocument {
         headings,
         inline_code: inline.inline_code,
         links,
-        citations,
+        line_refs,
     }
 }
 
@@ -165,9 +165,11 @@ fn record_block(node: Node<'_>, bytes: &[u8], out: &mut BlockExtraction) -> Bloc
         }
         "link_destination" => {
             if let Ok(raw) = node.utf8_text(bytes) {
+                let angle_offset =
+                    usize::from(raw.starts_with('<') && raw.ends_with('>') && raw.len() >= 2);
                 out.links.push(TextSpan {
                     line: node.start_position().row + 1,
-                    column: node.start_position().column + 1,
+                    column: node.start_position().column + 1 + angle_offset,
                     text: strip_angle_brackets(raw),
                 });
             }
@@ -276,9 +278,11 @@ fn walk_inline_node(
         }
         "link_destination" => {
             if let Ok(raw) = node.utf8_text(bytes) {
+                let angle_offset =
+                    usize::from(raw.starts_with('<') && raw.ends_with('>') && raw.len() >= 2);
                 out.links.push(TextSpan {
                     line: node.start_position().row + 1,
-                    column: node.start_position().column + 1,
+                    column: node.start_position().column + 1 + angle_offset,
                     text: strip_angle_brackets(raw),
                 });
             }
@@ -384,23 +388,26 @@ fn assemble_headings(
     heading_nodes
         .iter()
         .map(|&(line, column, ref maybe_range)| {
-            let content = match maybe_range {
-                Some(content_range) => heading_texts
-                    .iter()
-                    .find(|(range, _)| {
-                        range.start >= content_range.start && range.end <= content_range.end
-                    })
-                    .map(|(_, plain)| plain.clone())
-                    .unwrap_or_else(|| {
-                        source[content_range.start..content_range.end]
-                            .trim()
-                            .to_string()
-                    }),
-                None => String::new(),
+            let (resolved_line, resolved_column, content) = match maybe_range {
+                Some(content_range) => {
+                    let slice = &source[content_range.start..content_range.end];
+                    let leading_ws = slice.len() - slice.trim_start().len();
+                    let (content_line, content_column) =
+                        byte_offset_to_line_column(source, content_range.start + leading_ws);
+                    let plain = heading_texts
+                        .iter()
+                        .find(|(range, _)| {
+                            range.start >= content_range.start && range.end <= content_range.end
+                        })
+                        .map(|(_, text)| text.clone())
+                        .unwrap_or_else(|| slice.trim().to_string());
+                    (content_line, content_column, plain)
+                }
+                None => (line, column, String::new()),
             };
             TextSpan {
-                line,
-                column,
+                line: resolved_line,
+                column: resolved_column,
                 text: content,
             }
         })

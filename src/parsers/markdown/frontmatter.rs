@@ -30,10 +30,10 @@ fn detect_fallback_frontmatter(
     source: &str,
 ) -> (Option<FrontmatterBlock>, Option<ByteRange<usize>>) {
     let lines = split_lines_with_offsets(source);
-    let Some(first) = lines.first() else {
+    let (Some(first), Some(second)) = (lines.first(), lines.get(1)) else {
         return (None, None);
     };
-    if first.text.trim_end() != "---" {
+    if first.text.trim_end() != "---" || !is_yaml_frontmatter_line(second.text) {
         return (None, None);
     }
     let body_start = advance_past_newline(source, first.end);
@@ -60,6 +60,36 @@ fn detect_fallback_frontmatter(
         }),
         Some(0..source.len()),
     )
+}
+
+fn is_yaml_frontmatter_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with('>')
+        || trimmed.starts_with("```")
+        || trimmed.starts_with("~~~")
+        || trimmed.starts_with("---")
+        || trimmed.starts_with("...")
+    {
+        return false;
+    }
+    let Some((raw_key, _)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let key = raw_key.trim_end();
+    is_valid_yaml_key(key)
+}
+
+fn is_valid_yaml_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphanumeric() || first == '_') {
+        return false;
+    }
+    chars.all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.'))
 }
 
 fn strip_frontmatter_delimiters(slice: &str) -> String {

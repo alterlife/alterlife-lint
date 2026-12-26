@@ -327,7 +327,7 @@ Why it matters inside fence
                 3,
                 1,
             ),
-            ("heading", "magic", 1, 7),
+            ("heading", "magic", 1, 9),
             ("inline_code", "foo_bar", 3, 30),
             ("link", "http://", 3, 45),
         ];

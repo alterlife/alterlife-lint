@@ -137,8 +137,8 @@ pub struct AllowedCharsOptions {
 pub struct MarkdownOptions {
     pub frontmatter_keys: Vec<String>,
     pub line_refs_message: Option<String>,
-    pub line_ref_skip_extensions: Vec<String>,
-    pub line_ref_skip_names: Vec<String>,
+    pub line_refs_skip_extensions: Vec<String>,
+    pub line_refs_skip_names: Vec<String>,
 }
 
 impl Default for MarkdownOptions {
@@ -146,7 +146,7 @@ impl Default for MarkdownOptions {
         Self {
             frontmatter_keys: Vec::new(),
             line_refs_message: None,
-            line_ref_skip_extensions: vec![
+            line_refs_skip_extensions: vec![
                 ".png".to_string(),
                 ".jpg".to_string(),
                 ".jpeg".to_string(),
@@ -154,7 +154,7 @@ impl Default for MarkdownOptions {
                 ".gif".to_string(),
                 ".lock".to_string(),
             ],
-            line_ref_skip_names: Vec::new(),
+            line_refs_skip_names: Vec::new(),
         }
     }
 }
@@ -204,9 +204,17 @@ impl FilePlan {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WorkspaceRequirement {
+    None,
+    ParseOnly,
+    FileIndex,
+    ReferenceGraph,
+}
+
 pub trait WorkspaceIndex: Sync {
     fn root(&self) -> &Path;
-    fn ensure_indexed(&self) -> io::Result<()>;
+    fn ensure_graph_indexed(&self) -> io::Result<()>;
     fn ensure_files_indexed(&self) -> io::Result<()> {
         Ok(())
     }

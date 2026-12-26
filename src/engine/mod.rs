@@ -22,7 +22,7 @@ pub use types::{
     AllowedCharsOptions, Diagnostic, DocumentEvent, FileEvent, FilePlan, FilePolicy, FileTarget,
     GraphOptions, LimitsConfig, LintEvent, MarkdownOptions, NamingConfig, NodeEvent, NodeSelector,
     Profile, RuleDescriptor, RuleOptions, Severity, Subscriptions, TestScope, UnitEvent,
-    WorkspaceIndex,
+    WorkspaceIndex, WorkspaceRequirement,
 };
 
 pub struct LintReport {
@@ -43,11 +43,44 @@ pub fn run_lint(
     policy: &dyn FilePolicy,
     workspace: Option<&dyn WorkspaceIndex>,
 ) -> io::Result<LintReport> {
+    if let Some(index) = workspace {
+        let max_requirement = max_workspace_requirement(files, registry, policy, index);
+        ensure_workspace_requirement(max_requirement, Some(index))?;
+    }
     let mut diagnostics = Vec::new();
     for file in files {
         lint_file(file, registry, policy, workspace, &mut diagnostics)?;
     }
     Ok(LintReport { diagnostics })
+}
+
+fn max_workspace_requirement(
+    files: &[PathBuf],
+    registry: &RuleRegistry,
+    policy: &dyn FilePolicy,
+    workspace: &dyn WorkspaceIndex,
+) -> WorkspaceRequirement {
+    let mut max_requirement = WorkspaceRequirement::None;
+    for file in files {
+        let extension = path_extension(file);
+        if !is_markdown_extension(&extension) {
+            continue;
+        }
+        let plan = policy.resolve_file(file, &extension);
+        let frame = RuleFrame {
+            path: file,
+            plan: &plan,
+            language: None,
+            in_tests: plan.in_tests,
+            is_markdown: true,
+            workspace: Some(workspace),
+        };
+        max_requirement = max_requirement.max(registry.document_requirement(&frame));
+        if max_requirement == WorkspaceRequirement::ReferenceGraph {
+            break;
+        }
+    }
+    max_requirement
 }
 
 fn lint_file(
@@ -80,16 +113,19 @@ fn lint_file(
         &file_frame,
         diagnostics,
     );
-    if is_markdown && registry.has_active_document_rules(&file_frame) {
-        prepare_workspace_index(registry, &file_frame)?;
-        let document = parse_markdown(&content);
-        registry.dispatch(
-            LintEvent::Document(DocumentEvent {
-                document: &document,
-            }),
-            &file_frame,
-            diagnostics,
-        );
+    if is_markdown {
+        let requirement = registry.document_requirement(&file_frame);
+        if requirement != WorkspaceRequirement::None {
+            ensure_workspace_requirement(requirement, workspace)?;
+            let document = parse_markdown(&content);
+            registry.dispatch(
+                LintEvent::Document(DocumentEvent {
+                    document: &document,
+                }),
+                &file_frame,
+                diagnostics,
+            );
+        }
     }
     if !plan.builtin_enabled {
         return Ok(());
@@ -100,16 +136,17 @@ fn lint_file(
     Ok(())
 }
 
-fn prepare_workspace_index(registry: &RuleRegistry, file_frame: &RuleFrame<'_>) -> io::Result<()> {
-    let Some(index) = file_frame.workspace else {
+fn ensure_workspace_requirement(
+    requirement: WorkspaceRequirement,
+    workspace: Option<&dyn WorkspaceIndex>,
+) -> io::Result<()> {
+    let Some(index) = workspace else {
         return Ok(());
     };
-    if registry.has_active_graph_rule(file_frame) {
-        index.ensure_indexed()
-    } else if registry.has_active_file_index_rule(file_frame) {
-        index.ensure_files_indexed()
-    } else {
-        Ok(())
+    match requirement {
+        WorkspaceRequirement::ReferenceGraph => index.ensure_graph_indexed(),
+        WorkspaceRequirement::FileIndex => index.ensure_files_indexed(),
+        WorkspaceRequirement::None | WorkspaceRequirement::ParseOnly => Ok(()),
     }
 }
 

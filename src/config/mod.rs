@@ -18,7 +18,8 @@ use crate::parsers::{parser_kind_from_name, ParserKind};
 
 use code_presets::{default_preset_blocks, is_default_text_extension};
 use rule_options::{
-    AllowedCharsOverrides, GraphRuleOverrides, MarkdownRuleOverrides, RuleOptionOverrides,
+    AllowedCharsBlockSpec, AllowedCharsOverrides, GraphRuleOverrides, MarkdownRuleOverrides,
+    RuleOptionOverrides,
 };
 use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig, RawNamingConfig};
 
@@ -47,18 +48,13 @@ struct ConfigBlockSpec {
     parser: Option<String>,
     #[serde(default)]
     rules: HashMap<String, Severity>,
-    allow_doc_unicode: Option<bool>,
     test_scope: Option<bool>,
-    allow_char_ranges: Option<Vec<[u32; 2]>>,
-    allow_char_categories: Option<Vec<String>>,
-    frontmatter_keys: Option<Vec<String>>,
-    line_refs_message: Option<String>,
-    line_ref_skip_extensions: Option<Vec<String>>,
-    line_ref_skip_names: Option<Vec<String>>,
-    uncited_importers_message: Option<String>,
-    unresolved_refs_message: Option<String>,
-    glossary: Option<Vec<String>>,
-    allow_refs: Option<Vec<String>>,
+    #[serde(default)]
+    allowed_chars: AllowedCharsBlockSpec,
+    #[serde(default)]
+    markdown: MarkdownRuleOverrides,
+    #[serde(default)]
+    graph: GraphRuleOverrides,
 }
 
 #[derive(Debug, Clone)]
@@ -399,23 +395,9 @@ fn compile_config_block(
         None => None,
     };
     let rule_options = RuleOptionOverrides {
-        allowed_chars: AllowedCharsOverrides::compile(
-            spec.allow_doc_unicode,
-            spec.allow_char_ranges,
-            spec.allow_char_categories,
-        )?,
-        markdown: MarkdownRuleOverrides {
-            frontmatter_keys: spec.frontmatter_keys,
-            line_refs_message: spec.line_refs_message,
-            line_ref_skip_extensions: spec.line_ref_skip_extensions,
-            line_ref_skip_names: spec.line_ref_skip_names,
-        },
-        graph: GraphRuleOverrides {
-            uncited_importers_message: spec.uncited_importers_message,
-            unresolved_refs_message: spec.unresolved_refs_message,
-            unresolved_refs_glossary: spec.glossary,
-            unresolved_refs_allow: spec.allow_refs,
-        },
+        allowed_chars: AllowedCharsOverrides::compile(spec.allowed_chars)?,
+        markdown: spec.markdown,
+        graph: spec.graph,
     };
     Ok(CompiledConfigBlock {
         files,

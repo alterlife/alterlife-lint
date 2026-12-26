@@ -21,6 +21,127 @@ pub struct ImporterHit {
     pub symbol: Option<String>,
 }
 
+pub enum WorkspacePathResolution {
+    TrackedFile {
+        canonical: PathBuf,
+        relative: PathBuf,
+    },
+    UntrackedFile,
+    NotRegularFile,
+    OutsideRoot,
+    Missing,
+}
+
+pub fn collect_tracked_files(
+    canonical_root: &Path,
+    excludes: &GlobSet,
+) -> io::Result<HashSet<PathBuf>> {
+    let files = collect_target_files(
+        &[canonical_root.to_path_buf()],
+        excludes,
+        Some(canonical_root),
+    )?;
+    let mut tracked = HashSet::with_capacity(files.len());
+    for file_path in files {
+        if is_symlink(&file_path) {
+            continue;
+        }
+        if let Ok(relative) = lexical_relative_path(&file_path, canonical_root) {
+            tracked.insert(relative);
+        }
+    }
+    Ok(tracked)
+}
+
+#[derive(Default)]
+struct CandidateFallback {
+    saw_outside_root: bool,
+    saw_non_file: bool,
+    saw_untracked: bool,
+}
+
+impl CandidateFallback {
+    fn into_resolution(self) -> WorkspacePathResolution {
+        if self.saw_untracked {
+            return WorkspacePathResolution::UntrackedFile;
+        }
+        if self.saw_non_file {
+            return WorkspacePathResolution::NotRegularFile;
+        }
+        if self.saw_outside_root {
+            return WorkspacePathResolution::OutsideRoot;
+        }
+        WorkspacePathResolution::Missing
+    }
+}
+
+pub fn resolve_workspace_path<F>(
+    canonical_root: &Path,
+    doc_path: &Path,
+    target: &str,
+    is_tracked: F,
+) -> WorkspacePathResolution
+where
+    F: Fn(&Path) -> bool,
+{
+    if Path::new(target).is_absolute() {
+        return WorkspacePathResolution::OutsideRoot;
+    }
+    let stripped = target.trim_start_matches("./");
+    if stripped.is_empty() {
+        return WorkspacePathResolution::Missing;
+    }
+    let anchored_doc = if doc_path.is_absolute() {
+        doc_path.to_path_buf()
+    } else {
+        canonical_root.join(doc_path)
+    };
+    let candidates = [
+        Some(canonical_root.join(stripped)),
+        anchored_doc.parent().map(|parent| parent.join(stripped)),
+    ];
+    let mut fallback = CandidateFallback::default();
+    for candidate in candidates.into_iter().flatten() {
+        if let Some(resolved) =
+            evaluate_candidate(&candidate, canonical_root, &is_tracked, &mut fallback)
+        {
+            return resolved;
+        }
+    }
+    fallback.into_resolution()
+}
+
+fn evaluate_candidate<F>(
+    candidate: &Path,
+    canonical_root: &Path,
+    is_tracked: &F,
+    fallback: &mut CandidateFallback,
+) -> Option<WorkspacePathResolution>
+where
+    F: Fn(&Path) -> bool,
+{
+    let Ok(canonical) = fs::canonicalize(candidate) else {
+        return None;
+    };
+    let Ok(relative) = canonical.strip_prefix(canonical_root) else {
+        fallback.saw_outside_root = true;
+        return None;
+    };
+    if !canonical.is_file() {
+        fallback.saw_non_file = true;
+        return None;
+    }
+    let normalized = PathBuf::from(normalize_match_path(relative));
+    if !is_tracked(&normalized) {
+        fallback.saw_untracked = true;
+        return None;
+    }
+    Some(WorkspacePathResolution::TrackedFile {
+        canonical,
+        relative: normalized,
+    })
+}
+
 pub struct ReferenceGraph {
     root: PathBuf,
     all_files: HashSet<PathBuf>,
@@ -94,31 +215,15 @@ impl ReferenceGraph {
     }
 
     pub fn resolve_existing_file(&self, doc_path: &Path, target: &str) -> Option<PathBuf> {
-        let stripped = target.trim_start_matches("./");
-        if stripped.is_empty() {
-            return None;
+        match resolve_workspace_path(&self.root, doc_path, target, |relative| {
+            self.all_files.contains(relative)
+        }) {
+            WorkspacePathResolution::TrackedFile { relative, .. } => Some(relative),
+            WorkspacePathResolution::UntrackedFile
+            | WorkspacePathResolution::NotRegularFile
+            | WorkspacePathResolution::OutsideRoot
+            | WorkspacePathResolution::Missing => None,
         }
-        let doc_parent = doc_path.parent();
-        let candidates = [
-            Some(self.root.join(stripped)),
-            doc_parent.map(|parent| parent.join(stripped)),
-        ];
-        for candidate in candidates.into_iter().flatten() {
-            let Ok(canonical) = fs::canonicalize(&candidate) else {
-                continue;
-            };
-            if !canonical.is_file() {
-                continue;
-            }
-            let Ok(relative) = canonical.strip_prefix(&self.root) else {
-                continue;
-            };
-            let normalized = PathBuf::from(normalize_match_path(relative));
-            if self.all_files.contains(&normalized) {
-                return Some(normalized);
-            }
-        }
-        None
     }
 
     pub fn has_file(&self, doc_path: &Path, target: &str) -> bool {

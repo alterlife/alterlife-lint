@@ -455,6 +455,7 @@ fn ignores_catch_all_config_for_builtin_gating_and_honors_allow_doc_unicode() {
 rules = { \"hygiene/no-todo\" = \"warn\" }
 [[config]]
 files = [\"arrow.txt\"]
+[config.allowed_chars]
 allow_doc_unicode = true
 ",
     )
