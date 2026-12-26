@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use globset::GlobSet;
 
 use crate::file_discovery::{collect_target_files, normalize_match_path, read_utf8_if_text};
 use crate::import_resolve::{resolve_import_target, WorkspaceLayout};
-use crate::parsers::symbol_sink::{ImportEntry, IndexSink};
+use crate::parsers::symbol_sink::{ImportEntry, IndexSink, SymbolEntry};
 use crate::parsers::{extractor_for, is_supported_code_file, parse_source, resolve_source_units};
 
 const PYTHON_PROJECT_MARKERS: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg"];
@@ -19,6 +19,20 @@ pub struct ImporterHit {
     pub line: usize,
     pub module: String,
     pub symbol: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolHit {
+    pub name: String,
+    pub kind: String,
+    pub path: PathBuf,
+    pub line: usize,
+}
+
+struct SymbolLocation {
+    path: PathBuf,
+    kind: String,
+    line: usize,
 }
 
 pub enum WorkspacePathResolution {
@@ -146,7 +160,7 @@ pub struct ReferenceGraph {
     root: PathBuf,
     all_files: HashSet<PathBuf>,
     code_files: HashSet<PathBuf>,
-    symbols: HashSet<String>,
+    symbols: HashMap<String, Vec<SymbolLocation>>,
     rust_crate_roots: HashSet<PathBuf>,
     python_project_roots: HashSet<PathBuf>,
     python_src_projects: HashSet<PathBuf>,
@@ -163,7 +177,7 @@ impl ReferenceGraph {
         )?;
         let mut all_files = HashSet::new();
         let mut code_files = HashSet::new();
-        let mut symbols = HashSet::new();
+        let mut symbols: HashMap<String, Vec<SymbolLocation>> = HashMap::new();
         let mut rust_crate_roots = HashSet::new();
         let mut python_project_roots = HashSet::new();
         let mut python_src_projects = initial_python_src_projects(&canonical_root);
@@ -188,7 +202,13 @@ impl ReferenceGraph {
                 continue;
             };
             let (imports, file_symbols) = extract_file_index(&file_path, &source);
-            symbols.extend(file_symbols);
+            for entry in file_symbols {
+                symbols.entry(entry.name).or_default().push(SymbolLocation {
+                    path: relative_path.clone(),
+                    kind: entry.kind,
+                    line: entry.line,
+                });
+            }
             code_files.insert(relative_path.clone());
             if !imports.is_empty() {
                 imports_by_file.push((relative_path, imports));
@@ -207,7 +227,33 @@ impl ReferenceGraph {
     }
 
     pub fn has_symbol(&self, name: &str) -> bool {
-        self.symbols.contains(name)
+        self.symbols.contains_key(name)
+    }
+
+    pub fn find_symbols(&self, names: &[String]) -> Vec<SymbolHit> {
+        let unique_names: HashSet<&str> = names.iter().map(String::as_str).collect();
+        let mut hits = Vec::new();
+        for name in unique_names {
+            let Some(locations) = self.symbols.get(name) else {
+                continue;
+            };
+            for location in locations {
+                hits.push(SymbolHit {
+                    name: name.to_string(),
+                    kind: location.kind.clone(),
+                    path: location.path.clone(),
+                    line: location.line,
+                });
+            }
+        }
+        hits.sort_by(|left, right| {
+            left.name
+                .cmp(&right.name)
+                .then_with(|| left.path.cmp(&right.path))
+                .then_with(|| left.line.cmp(&right.line))
+                .then_with(|| left.kind.cmp(&right.kind))
+        });
+        hits
     }
 
     pub fn has_tracked_file(&self, relative_path: &Path) -> bool {
@@ -375,7 +421,7 @@ fn canonical_relative_path(path: &Path, canonical_root: &Path) -> io::Result<Pat
     Ok(PathBuf::from(normalize_match_path(relative)))
 }
 
-fn extract_file_index(path: &Path, source: &str) -> (Vec<ImportEntry>, Vec<String>) {
+fn extract_file_index(path: &Path, source: &str) -> (Vec<ImportEntry>, Vec<SymbolEntry>) {
     let mut imports = Vec::new();
     let mut symbols = Vec::new();
     for unit in resolve_source_units(path, source) {
@@ -386,7 +432,7 @@ fn extract_file_index(path: &Path, source: &str) -> (Vec<ImportEntry>, Vec<Strin
         let mut sink = IndexSink::new(unit.code.as_bytes(), unit.line_offset);
         extractor.extract_ast(tree.root_node(), &mut sink);
         imports.extend(sink.imports);
-        symbols.extend(sink.symbols.into_iter().map(|entry| entry.name));
+        symbols.extend(sink.symbols);
     }
     (imports, symbols)
 }

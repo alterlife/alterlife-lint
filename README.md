@@ -4,6 +4,7 @@
 
 - **`lint`**: parses supported source files and Markdown documents with Tree-sitter, checks files against configurable rules (`text/*`, `complexity/*`, `hygiene/*`, `naming/*`, `markdown/*`, `graph/*`), and runs custom rules (`[[custom_rules]]` with `match = "file"`, `"node_text"`, or `"ast_query"`).
 - **`index`**: parses supported source files with Tree-sitter and prints top-level symbols and imports as JSON.
+- **`find-symbols`**: looks up exact symbol definitions across a workspace and prints matching locations as JSON.
 
 See [docs/rules.md](docs/rules.md) for the rule list and defaults.
 
@@ -87,6 +88,21 @@ alterlife-lint index src/
   }
 ]
 ```
+
+### `find-symbols`
+
+```sh
+alterlife-lint find-symbols --root . --name verifyToken --name createRouter
+```
+
+```json
+[
+  { "name": "createRouter", "kind": "function", "path": "src/router.ts", "line": 12 },
+  { "name": "verifyToken", "kind": "function", "path": "src/auth.ts", "line": 4 }
+]
+```
+
+Prints `[]` with exit code `0` when no symbols match. Exits `2` for a missing or non-directory `--root`, or an empty/whitespace `--name`.
 
 ## CI (GitHub Actions)
 

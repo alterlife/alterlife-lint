@@ -274,3 +274,63 @@ fn resolves_doc_files_and_deduplicates_uncited_importers() {
     let _ = fs::remove_dir_all(&base);
     let _ = fs::remove_dir_all(&outside);
 }
+
+#[test]
+fn finds_polyglot_symbols_deterministically_and_deduplicates_queries() {
+    let base = std::env::temp_dir().join("alterlife-lint-unit-reference-find-symbols");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("src")).unwrap();
+    fs::create_dir_all(base.join("pages")).unwrap();
+
+    fs::write(
+        base.join("src/b.rs"),
+        "pub fn shared() {}\npub struct Token {}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("src/a.ts"),
+        "export function shared() {\n  return 1;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("src/c.py"),
+        "def shared():\n    pass\n\nclass Loader:\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("pages/home.astro"),
+        "---\nfunction renderPage() {\n  return 1;\n}\n---\n<div>hi</div>\n",
+    )
+    .unwrap();
+
+    let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+    assert!(graph.has_symbol("shared"));
+    assert!(graph.has_symbol("Token"));
+    assert!(graph.has_symbol("Loader"));
+    assert!(graph.has_symbol("renderPage"));
+    assert!(!graph.has_symbol("absent"));
+
+    let query = vec![
+        "shared".to_string(),
+        "renderPage".to_string(),
+        "shared".to_string(),
+        "absent".to_string(),
+    ];
+    let hits = graph.find_symbols(&query);
+    let summary: Vec<(&str, &str, usize)> = hits
+        .iter()
+        .map(|hit| (hit.name.as_str(), hit.path.to_str().unwrap(), hit.line))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("renderPage", "pages/home.astro", 2),
+            ("shared", "src/a.ts", 1),
+            ("shared", "src/b.rs", 1),
+            ("shared", "src/c.py", 1),
+        ]
+    );
+    assert!(graph.find_symbols(&["absent".to_string()]).is_empty());
+
+    let _ = fs::remove_dir_all(&base);
+}
