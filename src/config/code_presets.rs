@@ -1,6 +1,7 @@
-use crate::lint::rule_registry::Severity;
+use crate::engine::Severity;
+use crate::parsers::{is_code_extension, CODE_EXTENSIONS};
 
-pub const TEST_FILE_GLOBS: &[&str] = &[
+const TEST_FILE_GLOBS: &[&str] = &[
     "**/tests/**",
     "**/tests.rs",
     "**/*_test.rs",
@@ -10,63 +11,60 @@ pub const TEST_FILE_GLOBS: &[&str] = &[
     "**/test_*",
 ];
 
-pub const CODE_FILE_GLOBS: &[&str] = &[
-    "**/*.rs",
-    "**/*.ts",
-    "**/*.mts",
-    "**/*.cts",
-    "**/*.tsx",
-    "**/*.js",
-    "**/*.mjs",
-    "**/*.cjs",
-    "**/*.jsx",
-    "**/*.py",
-    "**/*.astro",
-    "**/*.svelte",
-];
+const EMBEDDED_SCRIPT_GLOBS: &[&str] = &["**/*.astro", "**/*.svelte"];
 
-pub const EMBEDDED_SCRIPT_GLOBS: &[&str] = &["**/*.astro", "**/*.svelte"];
+const MARKDOWN_GLOBS: &[&str] = &["**/*.md"];
 
-pub const MARKDOWN_GLOBS: &[&str] = &["**/*.md"];
-
-pub const DEFAULT_TEXT_EXTENSIONS: &[&str] = &[
-    "rs", "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx", "py", "json", "md", "yml", "yaml",
-    "toml", "css", "astro", "svelte",
-];
+const NON_CODE_TEXT_EXTENSIONS: &[&str] = &["json", "md", "yml", "yaml", "toml", "css"];
 
 pub struct PresetBlock {
-    pub files: &'static [&'static str],
+    pub files: Vec<String>,
     pub rules: Vec<(&'static str, Severity)>,
     pub allow_doc_unicode: Option<bool>,
     pub test_scope: Option<bool>,
     pub check_max_file_lines: Option<bool>,
 }
 
+pub fn is_default_text_extension(extension: &str) -> bool {
+    is_code_extension(extension) || NON_CODE_TEXT_EXTENSIONS.contains(&extension)
+}
+
+fn owned_globs(patterns: &[&str]) -> Vec<String> {
+    patterns.iter().map(|glob| (*glob).to_string()).collect()
+}
+
+fn code_file_globs() -> Vec<String> {
+    CODE_EXTENSIONS
+        .iter()
+        .map(|extension| format!("**/*.{extension}"))
+        .collect()
+}
+
 pub fn default_preset_blocks() -> Vec<PresetBlock> {
     vec![
         PresetBlock {
-            files: CODE_FILE_GLOBS,
+            files: code_file_globs(),
             rules: Vec::new(),
             allow_doc_unicode: None,
             test_scope: None,
             check_max_file_lines: Some(true),
         },
         PresetBlock {
-            files: MARKDOWN_GLOBS,
+            files: owned_globs(MARKDOWN_GLOBS),
             rules: Vec::new(),
             allow_doc_unicode: Some(true),
             test_scope: None,
             check_max_file_lines: None,
         },
         PresetBlock {
-            files: EMBEDDED_SCRIPT_GLOBS,
+            files: owned_globs(EMBEDDED_SCRIPT_GLOBS),
             rules: vec![("hygiene/unused-private-fn", Severity::Off)],
             allow_doc_unicode: None,
             test_scope: None,
             check_max_file_lines: None,
         },
         PresetBlock {
-            files: TEST_FILE_GLOBS,
+            files: owned_globs(TEST_FILE_GLOBS),
             rules: Vec::new(),
             allow_doc_unicode: None,
             test_scope: Some(true),

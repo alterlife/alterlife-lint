@@ -2,11 +2,11 @@ use std::collections::HashSet;
 
 use tree_sitter::Node;
 
-use crate::lint::ref_scan::visit_ref_idents;
-use crate::lint::rule_registry::{
+use crate::engine::{
     Diagnostic, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions, TestScope,
 };
 use crate::parsers::Analyzer;
+use crate::rules::ref_scan::visit_ref_idents;
 
 const UNUSED_PRIVATE_FN_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
     "hygiene/unused-private-fn",
@@ -38,7 +38,7 @@ impl Rule for UnusedPrivateFnRule {
 }
 
 fn check_unused_private_fns(
-    unit_event: crate::lint::rule_registry::UnitEvent<'_>,
+    unit_event: crate::engine::UnitEvent<'_>,
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -83,7 +83,7 @@ fn collect_value_refs(
 mod tests {
     use std::path::Path;
 
-    use crate::lint::rule_registry::{Profile, RuleCatalog, RuleOptions, UnitEvent};
+    use crate::engine::{Profile, RuleCatalog, RuleOptions, UnitEvent};
     use crate::parsers::ecmascript::TYPESCRIPT;
     use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;

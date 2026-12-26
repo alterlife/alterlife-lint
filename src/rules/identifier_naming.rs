@@ -5,12 +5,12 @@ use super::naming_terms::{
     LOOP_REVIEW_SINGLE_LETTER_IDS, TICKET_TEST_MARKERS, TRANSITION_PREFIXES, VAGUE_CAMEL_PREFIXES,
     VAGUE_FUNCTION_EXACT, VAGUE_FUNCTION_PREFIXES, VAGUE_IDENTIFIERS,
 };
-use crate::lint::bool_return::has_inferred_boolean_return;
-use crate::lint::rule_registry::{
+use crate::engine::{
     Diagnostic, LintEvent, NodeEvent, NodeSelector, Rule, RuleContext, RuleDescriptor, Severity,
     Subscriptions, TestScope,
 };
 use crate::parsers::Analyzer;
+use crate::rules::bool_return::has_inferred_boolean_return;
 
 const FUNCTION_NAMING_DESCRIPTORS: &[RuleDescriptor] = &[
     RuleDescriptor::builtin(
@@ -361,7 +361,7 @@ fn starts_with_optional_sep_digit(tail: &[u8]) -> bool {
 mod tests {
     use std::path::Path;
 
-    use crate::lint::rule_registry::{Profile, RuleCatalog, RuleOptions};
+    use crate::engine::{Profile, RuleCatalog, RuleOptions};
     use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;
     use crate::parsers::rust::RUST;

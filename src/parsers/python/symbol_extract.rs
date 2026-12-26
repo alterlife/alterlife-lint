@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::discover::file_index::{field_text, node_text, IndexSink};
+use crate::parsers::symbol_sink::{field_text, node_text, IndexSink};
 
 pub(super) fn extract_ast(root: Node<'_>, sink: &mut IndexSink<'_>) {
     extract_top_level_symbols(root, sink);

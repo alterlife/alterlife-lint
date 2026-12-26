@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::lint::rule_registry::{LimitsConfig, NamingConfig};
+use crate::engine::{LimitsConfig, NamingConfig};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]

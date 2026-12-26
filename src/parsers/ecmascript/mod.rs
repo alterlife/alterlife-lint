@@ -4,7 +4,7 @@ mod unused_bindings;
 
 use tree_sitter::{Language, Node};
 
-use crate::discover::file_index::IndexSink;
+use super::symbol_sink::IndexSink;
 
 use super::{Analyzer, BindingSite, SyntaxKinds};
 

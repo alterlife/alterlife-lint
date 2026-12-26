@@ -2,12 +2,17 @@ pub mod ecmascript;
 pub mod embedded_scripts;
 pub mod python;
 pub mod rust;
+pub mod symbol_sink;
 
 use std::path::Path;
 
 use tree_sitter::{Language, Node, Parser, Tree};
 
-use crate::discover::file_index::IndexSink;
+use symbol_sink::IndexSink;
+
+pub const CODE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "jsx", "py", "astro", "svelte",
+];
 
 /// Supported AST-analyzed source parsers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -194,9 +199,13 @@ pub fn path_extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+pub fn is_code_extension(extension: &str) -> bool {
+    kind_for_extension(extension).is_some() || embedded_scripts::is_markup_extension(extension)
+}
+
 pub fn is_supported_code_file(path: &Path) -> bool {
     let extension = path_extension(path);
-    kind_for_extension(&extension).is_some() || embedded_scripts::is_markup_extension(&extension)
+    is_code_extension(&extension)
 }
 
 pub fn resolve_source_units(path: &Path, source: &str) -> Vec<SourceUnit> {
@@ -233,4 +242,19 @@ pub fn parse_source(analyzer: &dyn Analyzer, source: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&analyzer.grammar()).ok()?;
     parser.parse(source, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_code_extensions_in_sync_with_supported_parsers() {
+        for extension in CODE_EXTENSIONS {
+            assert!(
+                is_code_extension(extension),
+                "extension '{extension}' missing from parser routing"
+            );
+        }
+    }
 }

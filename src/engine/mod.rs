@@ -1,8 +1,7 @@
-mod bool_return;
-mod ref_scan;
-pub mod rule_registry;
-pub mod rules;
-mod types;
+pub mod catalog;
+pub mod registry;
+pub mod rule;
+pub mod types;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,12 +11,16 @@ use tree_sitter::Node;
 use crate::file_discovery::read_utf8_if_text;
 use crate::parsers::{
     analyzer_for, is_comment_kind, parse_source, path_extension, resolve_source_units_with_parser,
-    SourceUnit,
+    Analyzer, SourceUnit,
 };
 
-use rule_registry::{
-    Diagnostic, DispatchScope, FileEvent, FilePolicy, FileSettings, FileTarget, NodeEvent,
-    NodeSelector, RuleRegistry, Severity, UnitEvent,
+pub use catalog::RuleCatalog;
+pub use registry::{RuleFrame, RuleRegistry};
+pub use rule::{FixedDiagnostic, Rule, RuleContext};
+pub use types::{
+    CustomRuleDef, Diagnostic, FileEvent, FilePlan, FilePolicy, FileTarget, LimitsConfig,
+    LintEvent, NamingConfig, NodeEvent, NodeSelector, Profile, RuleDescriptor, RuleOptions,
+    Severity, Subscriptions, TestScope, UnitEvent,
 };
 
 pub struct LintReport {
@@ -51,30 +54,29 @@ fn lint_file(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> io::Result<()> {
     let extension = path_extension(path);
-    let settings = policy.resolve_file(path, &extension);
-    let target = FileTarget {
-        match_key: &settings.match_key,
-        builtin_enabled: settings.builtin_enabled,
-    };
-    if !registry.matches_file(&target) {
+    let plan = policy.resolve_file(path, &extension);
+    if !registry.matches_file(&plan.target()) {
         return Ok(());
     }
     let Some(content) = read_utf8_if_text(path)? else {
         return Ok(());
     };
-    let file_scope = DispatchScope {
+    let file_frame = RuleFrame {
         path,
-        settings: &settings,
-        target,
+        plan: &plan,
         analyzer: None,
-        in_tests: settings.in_tests,
+        in_tests: plan.in_tests,
     };
-    registry.dispatch_file(FileEvent { content: &content }, &file_scope, diagnostics);
-    if !settings.builtin_enabled {
+    registry.dispatch(
+        LintEvent::File(FileEvent { content: &content }),
+        &file_frame,
+        diagnostics,
+    );
+    if !plan.builtin_enabled {
         return Ok(());
     }
-    for unit in resolve_source_units_with_parser(path, &content, settings.parser_override) {
-        lint_source_unit(&unit, &settings, path, registry, diagnostics);
+    for unit in resolve_source_units_with_parser(path, &content, plan.parser_override) {
+        lint_source_unit(&unit, path, &plan, registry, diagnostics);
     }
     Ok(())
 }
@@ -83,15 +85,14 @@ struct WalkEnv<'a> {
     bytes: &'a [u8],
     line_offset: usize,
     registry: &'a RuleRegistry,
-    settings: &'a FileSettings,
-    target: FileTarget<'a>,
     path: &'a Path,
+    plan: &'a FilePlan,
 }
 
 fn lint_source_unit(
     unit: &SourceUnit,
-    settings: &FileSettings,
     path: &Path,
+    plan: &FilePlan,
     registry: &RuleRegistry,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -101,66 +102,59 @@ fn lint_source_unit(
     };
     let root = tree.root_node();
     let bytes = unit.code.as_bytes();
-    let target = FileTarget {
-        match_key: &settings.match_key,
-        builtin_enabled: settings.builtin_enabled,
-    };
     let walk_env = WalkEnv {
         bytes,
         line_offset: unit.line_offset,
         registry,
-        settings,
-        target,
         path,
+        plan,
     };
-    walk_ast(root, analyzer, settings.in_tests, &walk_env, diagnostics);
-    let exit_scope = DispatchScope {
+    walk_ast(root, analyzer, plan.in_tests, &walk_env, diagnostics);
+    let exit_frame = RuleFrame {
         path,
-        settings,
-        target,
+        plan,
         analyzer: Some(analyzer),
-        in_tests: settings.in_tests,
+        in_tests: plan.in_tests,
     };
-    registry.dispatch_unit_exit(
-        UnitEvent {
+    registry.dispatch(
+        LintEvent::UnitExit(UnitEvent {
             root,
             bytes,
             line_offset: unit.line_offset,
-        },
-        &exit_scope,
+        }),
+        &exit_frame,
         diagnostics,
     );
 }
 
 fn walk_ast(
     node: Node<'_>,
-    analyzer: &'static dyn crate::parsers::Analyzer,
+    analyzer: &'static dyn Analyzer,
     parent_in_tests: bool,
     walk_env: &WalkEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let in_tests = parent_in_tests || analyzer.is_test_module(node, walk_env.bytes);
-    let scope = DispatchScope {
+    let frame = RuleFrame {
         path: walk_env.path,
-        settings: walk_env.settings,
-        target: walk_env.target,
+        plan: walk_env.plan,
         analyzer: Some(analyzer),
         in_tests,
     };
     if is_comment_kind(node.kind()) {
-        walk_env.registry.dispatch_node_enter(
-            NodeEvent {
+        walk_env.registry.dispatch(
+            LintEvent::NodeEnter(NodeEvent {
                 selector: NodeSelector::Comment,
                 node,
                 bytes: walk_env.bytes,
                 line_offset: walk_env.line_offset,
-            },
-            &scope,
+            }),
+            &frame,
             diagnostics,
         );
         return;
     }
-    dispatch_non_comment(node, walk_env, &scope, diagnostics);
+    dispatch_non_comment(node, walk_env, &frame, diagnostics);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         walk_ast(child, analyzer, in_tests, walk_env, diagnostics);
@@ -170,22 +164,22 @@ fn walk_ast(
 fn dispatch_non_comment(
     node: Node<'_>,
     walk_env: &WalkEnv<'_>,
-    scope: &DispatchScope<'_>,
+    frame: &RuleFrame<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let Some(analyzer) = scope.analyzer else {
+    let Some(analyzer) = frame.analyzer else {
         return;
     };
     let syntax = analyzer.syntax();
     let emit_selector = |selector: NodeSelector, out: &mut Vec<Diagnostic>| {
-        walk_env.registry.dispatch_node_enter(
-            NodeEvent {
+        walk_env.registry.dispatch(
+            LintEvent::NodeEnter(NodeEvent {
                 selector,
                 node,
                 bytes: walk_env.bytes,
                 line_offset: walk_env.line_offset,
-            },
-            scope,
+            }),
+            frame,
             out,
         );
     };
@@ -200,27 +194,22 @@ fn dispatch_non_comment(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
 
     use super::*;
-    use crate::lint::rule_registry::{
-        LintEvent, Profile, Rule, RuleCatalog, RuleContext, RuleDescriptor, RuleOptions,
-        Subscriptions, TestScope,
-    };
 
-    struct FakePolicy {
-        builtin_enabled: bool,
-    }
+    struct FakePolicy;
 
     impl FilePolicy for FakePolicy {
-        fn resolve_file(&self, path: &Path, _extension: &str) -> FileSettings {
-            let mut rules = std::collections::HashMap::new();
+        fn resolve_file(&self, path: &Path, _extension: &str) -> FilePlan {
+            let mut rules = HashMap::new();
             rules.insert("fake/file".to_string(), Severity::Warn);
-            FileSettings {
+            FilePlan {
                 match_key: path.to_string_lossy().into_owned(),
                 rules,
                 parser_override: None,
-                builtin_enabled: self.builtin_enabled,
+                builtin_enabled: true,
                 in_tests: false,
                 options: RuleOptions::default(),
             }
@@ -261,7 +250,7 @@ mod tests {
 
     #[test]
     fn runs_injected_registry_and_policy_without_config_or_builtin_rules() {
-        let work_dir = std::env::temp_dir().join("alterlife-lint-unit-runner-di");
+        let work_dir = std::env::temp_dir().join("alterlife-lint-unit-engine-di");
         let _ = fs::remove_dir_all(&work_dir);
         fs::create_dir_all(&work_dir).unwrap();
         let file_path = work_dir.join("sample.rs");
@@ -281,14 +270,7 @@ mod tests {
             Some(&Severity::Warn)
         );
         let registry = RuleRegistry::new(catalog, rules, Vec::new());
-        let report = run_lint(
-            &[file_path],
-            &registry,
-            &FakePolicy {
-                builtin_enabled: true,
-            },
-        )
-        .unwrap();
+        let report = run_lint(&[file_path], &registry, &FakePolicy).unwrap();
         assert!(!report.has_errors());
         let labels: Vec<&str> = report
             .diagnostics

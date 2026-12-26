@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::lint::rule_registry::{
+use crate::engine::{
     Diagnostic, LintEvent, NodeEvent, NodeSelector, Rule, RuleContext, RuleDescriptor, Severity,
     Subscriptions, TestScope,
 };
@@ -319,7 +319,7 @@ fn is_numbered_step_prefix(lower: &str) -> bool {
 mod tests {
     use std::path::Path;
 
-    use crate::lint::rule_registry::{Profile, RuleCatalog, RuleOptions, UnitEvent};
+    use crate::engine::{Profile, RuleCatalog, RuleOptions, UnitEvent};
     use crate::parsers::parse_source;
     use crate::parsers::python::PYTHON;
     use crate::parsers::rust::RUST;

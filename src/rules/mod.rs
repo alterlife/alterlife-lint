@@ -1,12 +1,15 @@
+mod bool_return;
 pub mod code_hygiene;
 mod cognitive_complexity;
 pub mod complexity_limits;
 pub mod identifier_naming;
 mod naming_terms;
+mod ref_scan;
+pub mod regex_rule;
 pub mod text_encoding;
 pub mod unused_code;
 
-use crate::lint::rule_registry::Rule;
+use crate::engine::Rule;
 
 pub fn builtin_rules() -> Vec<Box<dyn Rule>> {
     vec![

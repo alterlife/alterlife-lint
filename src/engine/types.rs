@@ -2,13 +2,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use tree_sitter::Node;
 
-use crate::parsers::{Analyzer, ParserKind};
+use crate::parsers::ParserKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
     Strict,
@@ -135,6 +134,16 @@ impl RuleDescriptor {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CustomRuleDef {
+    pub id: String,
+    pub match_kind: String,
+    pub severity: Severity,
+    pub message: String,
+    pub files: Vec<String>,
+    pub pattern: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RuleOptions {
     pub limits: LimitsConfig,
@@ -143,8 +152,14 @@ pub struct RuleOptions {
     pub check_max_file_lines: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct FileTarget<'a> {
+    pub match_key: &'a str,
+    pub builtin_enabled: bool,
+}
+
 #[derive(Debug, Clone)]
-pub struct FileSettings {
+pub struct FilePlan {
     pub match_key: String,
     pub rules: HashMap<String, Severity>,
     pub parser_override: Option<ParserKind>,
@@ -153,14 +168,17 @@ pub struct FileSettings {
     pub options: RuleOptions,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct FileTarget<'a> {
-    pub match_key: &'a str,
-    pub builtin_enabled: bool,
+impl FilePlan {
+    pub fn target(&self) -> FileTarget<'_> {
+        FileTarget {
+            match_key: &self.match_key,
+            builtin_enabled: self.builtin_enabled,
+        }
+    }
 }
 
 pub trait FilePolicy {
-    fn resolve_file(&self, path: &Path, extension: &str) -> FileSettings;
+    fn resolve_file(&self, path: &Path, extension: &str) -> FilePlan;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,12 +231,4 @@ pub enum LintEvent<'a> {
     File(FileEvent<'a>),
     UnitExit(UnitEvent<'a>),
     NodeEnter(NodeEvent<'a>),
-}
-
-pub struct DispatchScope<'a> {
-    pub path: &'a Path,
-    pub settings: &'a FileSettings,
-    pub target: FileTarget<'a>,
-    pub analyzer: Option<&'static dyn Analyzer>,
-    pub in_tests: bool,
 }

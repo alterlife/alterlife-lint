@@ -1,4 +1,4 @@
-use crate::lint::rule_registry::{
+use crate::engine::{
     Diagnostic, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions, TestScope,
 };
 
@@ -229,7 +229,7 @@ fn check_ascii(
 mod tests {
     use std::path::Path;
 
-    use crate::lint::rule_registry::{FileEvent, Profile, RuleCatalog, RuleOptions};
+    use crate::engine::{FileEvent, Profile, RuleCatalog, RuleOptions};
 
     use super::*;
 
