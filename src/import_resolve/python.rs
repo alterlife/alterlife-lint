@@ -19,14 +19,14 @@ pub(super) fn resolve_import(
     let dot_count = module.bytes().take_while(|&byte| byte == b'.').count();
     if dot_count > 0 {
         let anchor = climb_directories(caller_relative.parent(), dot_count - 1)?;
-        let boundary = python_source_boundary(caller_relative, &owner, layout.python_source_roots);
+        let boundary = python_source_boundary(caller_relative, &owner, layout.python_src_projects);
         if !anchor.starts_with(&boundary) {
             return None;
         }
         let base = join_dotted_segments(&anchor, &module[dot_count..]);
         return probe_with_symbol(&base, symbol, layout.code_files);
     }
-    for root in candidate_source_roots(&owner, layout.python_source_roots) {
+    for root in candidate_source_roots(&owner, layout.python_src_projects) {
         let base = join_dotted_segments(&root, module);
         if let Some(hit) = probe_with_symbol(&base, symbol, layout.code_files) {
             return Some(hit);
@@ -35,26 +35,25 @@ pub(super) fn resolve_import(
     None
 }
 
-fn candidate_source_roots(owner: &Path, source_roots: &HashSet<PathBuf>) -> Vec<PathBuf> {
+fn candidate_source_roots(owner: &Path, python_src_projects: &HashSet<PathBuf>) -> Vec<PathBuf> {
     let mut roots = Vec::with_capacity(2);
-    let src_root = owner.join("src");
-    if source_roots.contains(&src_root) {
-        roots.push(src_root);
+    if python_src_projects.contains(owner) {
+        roots.push(owner.join("src"));
     }
-    if source_roots.contains(owner) {
-        roots.push(owner.to_path_buf());
-    }
+    roots.push(owner.to_path_buf());
     roots
 }
 
 fn python_source_boundary(
     caller_relative: &Path,
     owner: &Path,
-    source_roots: &HashSet<PathBuf>,
+    python_src_projects: &HashSet<PathBuf>,
 ) -> PathBuf {
-    let src_root = owner.join("src");
-    if source_roots.contains(&src_root) && caller_relative.starts_with(&src_root) {
-        return src_root;
+    if python_src_projects.contains(owner) {
+        let src_root = owner.join("src");
+        if caller_relative.starts_with(&src_root) {
+            return src_root;
+        }
     }
     owner.to_path_buf()
 }
@@ -124,12 +123,12 @@ mod tests {
             "tests/test_auth.py",
         ]);
         let empty = HashSet::new();
-        let python_roots = path_set(&["", "src"]);
+        let python_src_projects = path_set(&[""]);
         let layout = WorkspaceLayout {
             code_files: &code_files,
             rust_crate_roots: &empty,
             python_project_roots: &empty,
-            python_source_roots: &python_roots,
+            python_src_projects: &python_src_projects,
         };
         assert_eq!(
             resolve_import(
@@ -183,12 +182,12 @@ mod tests {
             "src/mypkg/sub/__init__.py",
         ]);
         let empty = HashSet::new();
-        let python_roots = path_set(&["", "src"]);
+        let python_src_projects = path_set(&[""]);
         let layout = WorkspaceLayout {
             code_files: &code_files,
             rust_crate_roots: &empty,
             python_project_roots: &empty,
-            python_source_roots: &python_roots,
+            python_src_projects: &python_src_projects,
         };
         assert_eq!(
             resolve_import(

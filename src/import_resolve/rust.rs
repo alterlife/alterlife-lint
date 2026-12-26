@@ -11,6 +11,7 @@ const STANDALONE_TARGET_DIRS: &[&str] = &["tests", "benches", "examples"];
 struct RustTargetContext {
     crate_root: PathBuf,
     module_dir: PathBuf,
+    is_crate_root_file: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -33,13 +34,20 @@ pub(super) fn resolve_import(
     let target_context = resolve_target_context(caller_relative, layout.rust_crate_roots);
     let (head, remainder) = module.split_once("::").unwrap_or((module, ""));
     match head {
-        "crate" => probe_path(
-            &target_context.crate_root,
-            remainder,
-            symbol,
-            layout.code_files,
-            AnchorFallback::CrateRoot,
-        ),
+        "crate" => {
+            let fallback = if target_context.is_crate_root_file {
+                AnchorFallback::None
+            } else {
+                AnchorFallback::CrateRoot
+            };
+            probe_path(
+                &target_context.crate_root,
+                remainder,
+                symbol,
+                layout.code_files,
+                fallback,
+            )
+        }
         "self" => (import_entry.inline_mod_depth == 0)
             .then(|| {
                 probe_path(
@@ -191,9 +199,12 @@ fn resolve_target_context(
             .unwrap_or(caller_relative);
         return cargo_target_context(&root, relative_path, parent, stem);
     }
+    let crate_root = find_src_ancestor(caller_relative).unwrap_or_default();
+    let is_crate_root_file = parent == crate_root.as_path() && matches!(stem, "lib" | "main");
     RustTargetContext {
-        crate_root: find_src_ancestor(caller_relative).unwrap_or_default(),
+        crate_root,
         module_dir: standard_module_dir(parent, stem),
+        is_crate_root_file,
     }
 }
 
@@ -214,6 +225,7 @@ fn cargo_target_context(
         return RustTargetContext {
             crate_root: package_root.join("src"),
             module_dir: standard_module_dir(parent, stem),
+            is_crate_root_file: parts.len() == 2 && matches!(stem, "lib" | "main"),
         };
     }
     if parts
@@ -226,11 +238,13 @@ fn cargo_target_context(
         return RustTargetContext {
             crate_root: parent.to_path_buf(),
             module_dir: parent.to_path_buf(),
+            is_crate_root_file: true,
         };
     }
     RustTargetContext {
         crate_root: parent.to_path_buf(),
         module_dir: standard_module_dir(parent, stem),
+        is_crate_root_file: false,
     }
 }
 
@@ -244,17 +258,20 @@ fn standalone_target_context(
         return RustTargetContext {
             crate_root: package_root.join(parts[0]).join(parts[1]),
             module_dir: standard_module_dir(parent, stem),
+            is_crate_root_file: false,
         };
     }
     if parts.len() == 2 {
         return RustTargetContext {
             crate_root: parent.to_path_buf(),
             module_dir: parent.to_path_buf(),
+            is_crate_root_file: true,
         };
     }
     RustTargetContext {
         crate_root: parent.to_path_buf(),
         module_dir: standard_module_dir(parent, stem),
+        is_crate_root_file: stem == "main",
     }
 }
 
@@ -268,11 +285,13 @@ fn binary_target_context(
         return RustTargetContext {
             crate_root: package_root.join("src").join("bin").join(parts[2]),
             module_dir: standard_module_dir(parent, stem),
+            is_crate_root_file: parts.len() == 4 && stem == "main",
         };
     }
     RustTargetContext {
         crate_root: parent.to_path_buf(),
         module_dir: parent.to_path_buf(),
+        is_crate_root_file: true,
     }
 }
 
@@ -327,105 +346,81 @@ mod tests {
         entries.iter().map(PathBuf::from).collect()
     }
 
+    fn resolve_in_crate(
+        files: &[&str],
+        caller: &str,
+        import_entry: &ImportEntry,
+    ) -> Option<PathBuf> {
+        let code_files = path_set(files);
+        let crate_roots = path_set(&[""]);
+        let empty = HashSet::new();
+        let layout = WorkspaceLayout {
+            code_files: &code_files,
+            rust_crate_roots: &crate_roots,
+            python_project_roots: &empty,
+            python_src_projects: &empty,
+        };
+        resolve_import(Path::new(caller), import_entry, &layout)
+    }
+
     #[test]
     fn resolves_anchors_bounds_and_mod_declarations() {
-        let code_files = path_set(&[
+        let files = &[
             "build.rs",
             "src/lib.rs",
             "src/config.rs",
             "src/log.rs",
             "src/auth/mod.rs",
             "src/auth/token.rs",
-        ]);
-        let crate_roots = path_set(&[""]);
-        let empty = HashSet::new();
-        let layout = WorkspaceLayout {
-            code_files: &code_files,
-            rust_crate_roots: &crate_roots,
-            python_project_roots: &empty,
-            python_source_roots: &empty,
-        };
-        assert_eq!(
-            resolve_import(
-                Path::new("src/auth/token.rs"),
-                &sample_import("super", Some("verify")),
-                &layout
+        ];
+        let cases = [
+            (
+                "src/auth/token.rs",
+                sample_import("super", Some("verify")),
+                Some("src/auth/mod.rs"),
             ),
-            Some(PathBuf::from("src/auth/mod.rs"))
-        );
-        assert_eq!(
-            resolve_import(
-                Path::new("src/auth/token.rs"),
-                &sample_import("crate", Some("Profile")),
-                &layout
+            (
+                "src/auth/token.rs",
+                sample_import("crate", Some("Profile")),
+                Some("src/lib.rs"),
             ),
-            Some(PathBuf::from("src/lib.rs"))
-        );
-        assert_eq!(
-            resolve_import(
-                Path::new("src/lib.rs"),
-                &sample_import("super", Some("build")),
-                &layout
-            ),
-            None
-        );
-        assert_eq!(
-            resolve_import(
-                Path::new("src/lib.rs"),
-                &sample_import("log", None),
-                &layout
-            ),
-            None
-        );
-        assert_eq!(
-            resolve_import(Path::new("src/lib.rs"), &mod_decl("config"), &layout),
-            Some(PathBuf::from("src/config.rs"))
-        );
+            ("src/lib.rs", sample_import("super", Some("build")), None),
+            ("src/lib.rs", sample_import("log", None), None),
+            ("src/lib.rs", mod_decl("config"), Some("src/config.rs")),
+        ];
+        for (caller, entry, expected) in cases {
+            assert_eq!(
+                resolve_in_crate(files, caller, &entry),
+                expected.map(PathBuf::from)
+            );
+        }
     }
 
     #[test]
     fn ignores_inline_mod_super_self_and_mod_declarations() {
-        let code_files = path_set(&["src/lib.rs", "src/config.rs", "src/auth/token.rs"]);
-        let crate_roots = path_set(&[""]);
-        let empty = HashSet::new();
-        let layout = WorkspaceLayout {
-            code_files: &code_files,
-            rust_crate_roots: &crate_roots,
-            python_project_roots: &empty,
-            python_source_roots: &empty,
+        let files = &["src/lib.rs", "src/config.rs", "src/auth/token.rs"];
+        let nested_mod = ImportEntry {
+            inline_mod_depth: 1,
+            ..mod_decl("config")
         };
         assert_eq!(
-            resolve_import(
-                Path::new("src/auth/token.rs"),
-                &nested_import("super", None, 1),
-                &layout
-            ),
+            resolve_in_crate(files, "src/auth/token.rs", &nested_import("super", None, 1)),
             None
         );
         assert_eq!(
-            resolve_import(
-                Path::new("src/lib.rs"),
-                &nested_import("self::config", Some("mock"), 1),
-                &layout
+            resolve_in_crate(
+                files,
+                "src/lib.rs",
+                &nested_import("self::config", Some("mock"), 1)
             ),
             None
         );
-        assert_eq!(
-            resolve_import(
-                Path::new("src/lib.rs"),
-                &ImportEntry {
-                    inline_mod_depth: 1,
-                    ..mod_decl("config")
-                },
-                &layout
-            ),
-            None
-        );
+        assert_eq!(resolve_in_crate(files, "src/lib.rs", &nested_mod), None);
     }
 
     #[test]
     fn isolates_cargo_binary_and_integration_test_crate_roots() {
-        let code_files = path_set(&[
+        let files = &[
             "src/auth/mod.rs",
             "src/bin/cli/main.rs",
             "src/bin/cli/args.rs",
@@ -434,54 +429,65 @@ mod tests {
             "tests/suite/main.rs",
             "tests/suite/helpers.rs",
             "tests/suite/sub/leaf.rs",
-        ]);
-        let crate_roots = path_set(&[""]);
-        let empty = HashSet::new();
-        let layout = WorkspaceLayout {
-            code_files: &code_files,
-            rust_crate_roots: &crate_roots,
-            python_project_roots: &empty,
-            python_source_roots: &empty,
-        };
-        assert_eq!(
-            resolve_import(
-                Path::new("src/bin/cli/main.rs"),
-                &sample_import("crate", Some("args")),
-                &layout
+        ];
+        let cases = [
+            (
+                "src/bin/cli/main.rs",
+                sample_import("crate", Some("args")),
+                Some("src/bin/cli/args.rs"),
             ),
-            Some(PathBuf::from("src/bin/cli/args.rs"))
-        );
-        assert_eq!(
-            resolve_import(
-                Path::new("tests/integration.rs"),
-                &sample_import("crate::auth", Some("login")),
-                &layout
+            (
+                "tests/integration.rs",
+                sample_import("crate::auth", Some("login")),
+                None,
             ),
+            (
+                "tests/integration.rs",
+                mod_decl("common"),
+                Some("tests/common/mod.rs"),
+            ),
+            (
+                "tests/suite/sub/leaf.rs",
+                sample_import("crate::helpers", Some("setup")),
+                Some("tests/suite/helpers.rs"),
+            ),
+            (
+                "tests/suite/sub/leaf.rs",
+                sample_import("super::super::helpers", Some("setup")),
+                Some("tests/suite/helpers.rs"),
+            ),
+        ];
+        for (caller, entry, expected) in cases {
+            assert_eq!(
+                resolve_in_crate(files, caller, &entry),
+                expected.map(PathBuf::from)
+            );
+        }
+    }
+
+    #[test]
+    fn does_not_fall_back_from_crate_root_callers_to_sibling_entry_files() {
+        let files = &[
+            "src/lib.rs",
+            "src/main.rs",
+            "tests/integration.rs",
+            "tests/lib.rs",
+        ];
+        assert_eq!(
+            resolve_in_crate(files, "src/main.rs", &sample_import("crate", Some("local"))),
             None
         );
         assert_eq!(
-            resolve_import(
-                Path::new("tests/integration.rs"),
-                &mod_decl("common"),
-                &layout
-            ),
-            Some(PathBuf::from("tests/common/mod.rs"))
+            resolve_in_crate(files, "src/main.rs", &nested_import("crate", Some("*"), 1)),
+            None
         );
         assert_eq!(
-            resolve_import(
-                Path::new("tests/suite/sub/leaf.rs"),
-                &sample_import("crate::helpers", Some("setup")),
-                &layout
+            resolve_in_crate(
+                files,
+                "tests/integration.rs",
+                &sample_import("crate", Some("local"))
             ),
-            Some(PathBuf::from("tests/suite/helpers.rs"))
-        );
-        assert_eq!(
-            resolve_import(
-                Path::new("tests/suite/sub/leaf.rs"),
-                &sample_import("super::super::helpers", Some("setup")),
-                &layout
-            ),
-            Some(PathBuf::from("tests/suite/helpers.rs"))
+            None
         );
     }
 }

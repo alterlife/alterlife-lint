@@ -13,10 +13,10 @@ pub struct WorkspaceLayout<'a> {
     pub code_files: &'a HashSet<PathBuf>,
     pub rust_crate_roots: &'a HashSet<PathBuf>,
     pub python_project_roots: &'a HashSet<PathBuf>,
-    pub python_source_roots: &'a HashSet<PathBuf>,
+    pub python_src_projects: &'a HashSet<PathBuf>,
 }
 
-pub fn resolve_import_targets(
+pub fn resolve_import_target(
     caller_relative: &Path,
     import_entry: &ImportEntry,
     layout: &WorkspaceLayout<'_>,

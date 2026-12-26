@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use globset::GlobSet;
 
 use crate::file_discovery::{collect_target_files, normalize_match_path, read_utf8_if_text};
-use crate::import_resolve::{resolve_import_targets, WorkspaceLayout};
+use crate::import_resolve::{resolve_import_target, WorkspaceLayout};
 use crate::parsers::symbol_sink::{ImportEntry, IndexSink};
 use crate::parsers::{extractor_for, is_supported_code_file, parse_source, resolve_source_units};
 
@@ -26,7 +26,7 @@ pub struct ReferenceGraph {
     code_files: HashSet<PathBuf>,
     rust_crate_roots: HashSet<PathBuf>,
     python_project_roots: HashSet<PathBuf>,
-    python_source_roots: HashSet<PathBuf>,
+    python_src_projects: HashSet<PathBuf>,
     imports_by_file: Vec<(PathBuf, Vec<ImportEntry>)>,
 }
 
@@ -41,7 +41,7 @@ impl ReferenceGraph {
         let mut code_files = HashSet::new();
         let mut rust_crate_roots = HashSet::new();
         let mut python_project_roots = HashSet::new();
-        let mut python_source_roots = initial_python_roots(&canonical_root);
+        let mut python_src_projects = initial_python_src_projects(&canonical_root);
         let mut imports_by_file = Vec::new();
         for file_path in files {
             if is_symlink(&file_path) {
@@ -52,7 +52,7 @@ impl ReferenceGraph {
                 &canonical_root,
                 &mut rust_crate_roots,
                 &mut python_project_roots,
-                &mut python_source_roots,
+                &mut python_src_projects,
             )?;
             if !is_supported_code_file(&file_path) {
                 continue;
@@ -72,7 +72,7 @@ impl ReferenceGraph {
             code_files,
             rust_crate_roots,
             python_project_roots,
-            python_source_roots,
+            python_src_projects,
             imports_by_file,
         })
     }
@@ -92,7 +92,7 @@ impl ReferenceGraph {
             code_files: &self.code_files,
             rust_crate_roots: &self.rust_crate_roots,
             python_project_roots: &self.python_project_roots,
-            python_source_roots: &self.python_source_roots,
+            python_src_projects: &self.python_src_projects,
         };
         let mut hits = Vec::new();
         for (caller_path, imports) in &self.imports_by_file {
@@ -113,13 +113,12 @@ impl ReferenceGraph {
     }
 }
 
-fn initial_python_roots(canonical_root: &Path) -> HashSet<PathBuf> {
-    let mut roots = HashSet::new();
-    roots.insert(PathBuf::new());
+fn initial_python_src_projects(canonical_root: &Path) -> HashSet<PathBuf> {
+    let mut projects = HashSet::new();
     if canonical_root.join("src").is_dir() {
-        roots.insert(PathBuf::from("src"));
+        projects.insert(PathBuf::new());
     }
-    roots
+    projects
 }
 
 fn record_project_roots(
@@ -127,7 +126,7 @@ fn record_project_roots(
     canonical_root: &Path,
     rust_crate_roots: &mut HashSet<PathBuf>,
     python_project_roots: &mut HashSet<PathBuf>,
-    python_source_roots: &mut HashSet<PathBuf>,
+    python_src_projects: &mut HashSet<PathBuf>,
 ) -> io::Result<()> {
     let Some(file_name) = file_path.file_name().and_then(|name| name.to_str()) else {
         return Ok(());
@@ -139,11 +138,10 @@ fn record_project_roots(
         rust_crate_roots.insert(lexical_relative_path(parent, canonical_root)?);
     } else if PYTHON_PROJECT_MARKERS.contains(&file_name) {
         let relative_parent = lexical_relative_path(parent, canonical_root)?;
-        python_project_roots.insert(relative_parent.clone());
         if parent.join("src").is_dir() {
-            python_source_roots.insert(relative_parent.join("src"));
+            python_src_projects.insert(relative_parent.clone());
         }
-        python_source_roots.insert(relative_parent);
+        python_project_roots.insert(relative_parent);
     }
     Ok(())
 }
@@ -225,7 +223,7 @@ fn collect_caller_hits(
     hits: &mut Vec<ImporterHit>,
 ) {
     for import_entry in imports {
-        if let Some(resolved_target) = resolve_import_targets(caller_path, import_entry, layout) {
+        if let Some(resolved_target) = resolve_import_target(caller_path, import_entry, layout) {
             if target_set.contains(&resolved_target) {
                 hits.push(ImporterHit {
                     target: resolved_target,
