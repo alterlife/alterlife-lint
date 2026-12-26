@@ -95,7 +95,7 @@ extends = [\"base.toml\"]
 
 [[config]]
 files = [\"notes/**\"]
-rules = { \"text/ascii\" = \"warn\" }
+rules = { \"text/allowed-chars\" = \"warn\" }
 
 [[custom_rules]]
 id = \"custom/no-marker\"
@@ -125,7 +125,7 @@ pattern = \"forbidden_marker\"
     assert_eq!(marker_count, 2, "{entries:?}");
     assert!(entries
         .iter()
-        .any(|entry| entry["rule"] == "text/ascii" && entry["severity"] == "warn"));
+        .any(|entry| entry["rule"] == "text/allowed-chars" && entry["severity"] == "warn"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }
@@ -455,6 +455,7 @@ fn ignores_catch_all_config_for_builtin_gating_and_honors_allow_doc_unicode() {
 rules = { \"hygiene/no-todo\" = \"warn\" }
 [[config]]
 files = [\"arrow.txt\"]
+[config.allowed_chars]
 allow_doc_unicode = true
 ",
     )

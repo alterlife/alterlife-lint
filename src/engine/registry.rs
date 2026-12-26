@@ -4,19 +4,24 @@ use crate::parsers::LintLanguage;
 
 use super::catalog::RuleCatalog;
 use super::rule::{Rule, RuleContext};
-use super::types::{Diagnostic, FilePlan, FileTarget, LintEvent, NodeSelector};
+use super::types::{
+    Diagnostic, FilePlan, FileTarget, LintEvent, NodeSelector, WorkspaceIndex, WorkspaceRequirement,
+};
 
 pub struct RuleFrame<'a> {
     pub path: &'a Path,
     pub plan: &'a FilePlan,
     pub language: Option<&'static dyn LintLanguage>,
     pub in_tests: bool,
+    pub is_markdown: bool,
+    pub workspace: Option<&'a dyn WorkspaceIndex>,
 }
 
 pub struct RuleRegistry {
     catalog: RuleCatalog,
     rules: Vec<Box<dyn Rule>>,
     file_rules: Vec<usize>,
+    document_rules: Vec<usize>,
     unit_enter_rules: Vec<usize>,
     unit_exit_rules: Vec<usize>,
     comment_rules: Vec<usize>,
@@ -37,6 +42,7 @@ impl RuleRegistry {
             catalog,
             rules: Vec::new(),
             file_rules: Vec::new(),
+            document_rules: Vec::new(),
             unit_enter_rules: Vec::new(),
             unit_exit_rules: Vec::new(),
             comment_rules: Vec::new(),
@@ -45,31 +51,55 @@ impl RuleRegistry {
             any_node_rules: Vec::new(),
         };
         for (index, rule) in rules.iter().enumerate() {
-            let subscriptions = rule.subscriptions();
-            if subscriptions.file {
-                registry.file_rules.push(index);
-            }
-            if subscriptions.unit_enter {
-                registry.unit_enter_rules.push(index);
-            }
-            if subscriptions.unit_exit {
-                registry.unit_exit_rules.push(index);
-            }
-            for selector in subscriptions.node_enter {
-                match selector {
-                    NodeSelector::Comment => registry.comment_rules.push(index),
-                    NodeSelector::Function => registry.function_rules.push(index),
-                    NodeSelector::BindingIdentifier => registry.binding_rules.push(index),
-                    NodeSelector::AnyNode => registry.any_node_rules.push(index),
-                }
-            }
+            registry.register_subscriptions(index, rule.as_ref());
         }
         registry.rules = rules;
         registry
     }
 
+    fn register_subscriptions(&mut self, index: usize, rule: &dyn Rule) {
+        let subscriptions = rule.subscriptions();
+        if subscriptions.file {
+            self.file_rules.push(index);
+        }
+        if subscriptions.document {
+            self.document_rules.push(index);
+        }
+        if subscriptions.unit_enter {
+            self.unit_enter_rules.push(index);
+        }
+        if subscriptions.unit_exit {
+            self.unit_exit_rules.push(index);
+        }
+        for selector in subscriptions.node_enter {
+            match selector {
+                NodeSelector::Comment => self.comment_rules.push(index),
+                NodeSelector::Function => self.function_rules.push(index),
+                NodeSelector::BindingIdentifier => self.binding_rules.push(index),
+                NodeSelector::AnyNode => self.any_node_rules.push(index),
+            }
+        }
+    }
+
     pub fn matches_file(&self, target: &FileTarget<'_>) -> bool {
         self.rules.iter().any(|rule| rule.matches_target(target))
+    }
+
+    pub fn document_requirement(&self, frame: &RuleFrame<'_>) -> WorkspaceRequirement {
+        let target = frame.plan.target_for(frame.is_markdown);
+        let context = RuleContext::new(frame, &self.catalog);
+        let mut required = WorkspaceRequirement::None;
+        for &index in &self.document_rules {
+            let rule = &self.rules[index];
+            if !rule.matches_target(&target) || !rule.is_enabled(&context) {
+                continue;
+            }
+            let rule_need = rule
+                .workspace_requirement()
+                .max(WorkspaceRequirement::ParseOnly);
+            required = required.max(rule_need);
+        }
+        required
     }
 
     pub fn dispatch(&self, event: LintEvent<'_>, frame: &RuleFrame<'_>, out: &mut Vec<Diagnostic>) {
@@ -77,7 +107,7 @@ impl RuleRegistry {
         if indices.is_empty() {
             return;
         }
-        let target = frame.plan.target();
+        let target = frame.plan.target_for(frame.is_markdown);
         let context = RuleContext::new(frame, &self.catalog);
         for &index in indices {
             let rule = &self.rules[index];
@@ -91,6 +121,7 @@ impl RuleRegistry {
     fn bucket_for(&self, event: LintEvent<'_>) -> &[usize] {
         match event {
             LintEvent::File(_) => &self.file_rules,
+            LintEvent::Document(_) => &self.document_rules,
             LintEvent::UnitEnter(_) => &self.unit_enter_rules,
             LintEvent::UnitExit(_) => &self.unit_exit_rules,
             LintEvent::NodeEnter(node_event) => match node_event.selector {
@@ -294,12 +325,14 @@ mod tests {
             in_tests: true,
             options: RuleOptions::default(),
         };
-        assert!(registry.matches_file(&plan.target()));
+        assert!(registry.matches_file(&plan.target_for(false)));
         let frame = RuleFrame {
             path: Path::new("notes.custom"),
             plan: &plan,
             language: None,
             in_tests: true,
+            is_markdown: false,
+            workspace: None,
         };
         let mut out = Vec::new();
         registry.dispatch(
@@ -327,6 +360,8 @@ mod tests {
             plan: &plan,
             language: None,
             in_tests: true,
+            is_markdown: false,
+            workspace: None,
         };
         let mut test_out = Vec::new();
         registry.dispatch(
@@ -358,6 +393,8 @@ mod tests {
             plan: &prod_plan,
             language: None,
             in_tests: false,
+            is_markdown: false,
+            workspace: None,
         };
         let mut prod_out = Vec::new();
         registry.dispatch(
@@ -377,6 +414,89 @@ mod tests {
                 ("r/skipped", Severity::Error),
                 ("r/skipped", Severity::Review),
             ]
+        );
+    }
+
+    struct DocumentToggleRule {
+        descriptors: [RuleDescriptor; 1],
+    }
+
+    impl Rule for DocumentToggleRule {
+        fn descriptors(&self) -> &[RuleDescriptor] {
+            &self.descriptors
+        }
+
+        fn subscriptions(&self) -> Subscriptions {
+            Subscriptions {
+                document: true,
+                ..Subscriptions::none()
+            }
+        }
+
+        fn matches_target(&self, target: &FileTarget<'_>) -> bool {
+            target.is_markdown
+        }
+
+        fn on_event(
+            &self,
+            _event: LintEvent<'_>,
+            _context: &RuleContext<'_>,
+            _out: &mut Vec<Diagnostic>,
+        ) {
+        }
+    }
+
+    #[test]
+    fn skips_document_parsing_when_all_document_rules_are_off() {
+        let builtin: Vec<Box<dyn Rule>> = vec![Box::new(DocumentToggleRule {
+            descriptors: [RuleDescriptor::builtin(
+                "markdown/demo",
+                Severity::Off,
+                Severity::Off,
+                TestScope::Enforced,
+            )],
+        })];
+        let catalog = RuleCatalog::from_rules(&builtin);
+        let off_rules = catalog.default_rules(Profile::Strict);
+        let registry = RuleRegistry::new(catalog, builtin, Vec::new());
+        let plan = FilePlan {
+            match_key: "README.md".to_string(),
+            rules: off_rules,
+            parser_override: None,
+            builtin_enabled: true,
+            in_tests: false,
+            options: RuleOptions::default(),
+        };
+        let off_frame = RuleFrame {
+            path: Path::new("README.md"),
+            plan: &plan,
+            language: None,
+            in_tests: false,
+            is_markdown: true,
+            workspace: None,
+        };
+        assert_eq!(
+            registry.document_requirement(&off_frame),
+            WorkspaceRequirement::None
+        );
+
+        let mut on_rules = HashMap::new();
+        on_rules.insert("markdown/demo".to_string(), Severity::Warn);
+        let on_plan = FilePlan {
+            rules: on_rules,
+            ..plan
+        };
+        let on_frame = RuleFrame {
+            path: Path::new("README.md"),
+            plan: &on_plan,
+            language: None,
+            in_tests: false,
+            is_markdown: true,
+            workspace: None,
+        };
+        assert_eq!(
+            registry.document_requirement(&on_frame),
+            WorkspaceRequirement::ParseOnly
         );
     }
 }

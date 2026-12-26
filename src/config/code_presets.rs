@@ -1,5 +1,6 @@
 use crate::engine::Severity;
 use crate::parsers::embedded_scripts::MARKUP_EXTENSIONS;
+use crate::parsers::markdown::MARKDOWN_EXTENSIONS;
 use crate::parsers::{code_extensions, is_code_extension};
 
 const TEST_FILE_GLOBS: &[&str] = &[
@@ -11,8 +12,6 @@ const TEST_FILE_GLOBS: &[&str] = &[
     "**/*.spec.*",
     "**/test_*",
 ];
-
-const MARKDOWN_GLOBS: &[&str] = &["**/*.md"];
 
 const NON_CODE_TEXT_EXTENSIONS: &[&str] = &["json", "md", "yml", "yaml", "toml", "css"];
 
@@ -53,7 +52,7 @@ pub fn default_preset_blocks() -> Vec<PresetBlock> {
             check_max_file_lines: Some(true),
         },
         PresetBlock {
-            files: owned_globs(MARKDOWN_GLOBS),
+            files: extension_globs(MARKDOWN_EXTENSIONS),
             rules: Vec::new(),
             allow_doc_unicode: Some(true),
             test_scope: None,

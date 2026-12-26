@@ -1,4 +1,5 @@
 pub mod code_presets;
+mod rule_options;
 pub mod settings;
 
 use std::collections::{HashMap, HashSet};
@@ -16,6 +17,10 @@ use crate::file_discovery::{compile_glob_set, normalize_match_key};
 use crate::parsers::{parser_kind_from_name, ParserKind};
 
 use code_presets::{default_preset_blocks, is_default_text_extension};
+use rule_options::{
+    AllowedCharsBlockSpec, AllowedCharsOverrides, GraphRuleOverrides, MarkdownRuleOverrides,
+    RuleOptionOverrides,
+};
 use settings::{merge_limits_config, merge_naming_config, PartialLimitsConfig, RawNamingConfig};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -28,7 +33,11 @@ pub struct CustomRuleConfig {
     pub message: String,
     #[serde(default)]
     pub files: Vec<String>,
-    pub pattern: String,
+    pub pattern: Option<String>,
+    pub selector: Option<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -39,8 +48,13 @@ struct ConfigBlockSpec {
     parser: Option<String>,
     #[serde(default)]
     rules: HashMap<String, Severity>,
-    allow_doc_unicode: Option<bool>,
     test_scope: Option<bool>,
+    #[serde(default)]
+    allowed_chars: AllowedCharsBlockSpec,
+    #[serde(default)]
+    markdown: MarkdownRuleOverrides,
+    #[serde(default)]
+    graph: GraphRuleOverrides,
 }
 
 #[derive(Debug, Clone)]
@@ -48,9 +62,9 @@ struct CompiledConfigBlock {
     files: Option<GlobSet>,
     parser: Option<ParserKind>,
     rules: HashMap<String, Severity>,
-    allow_doc_unicode: Option<bool>,
     test_scope: Option<bool>,
     check_max_file_lines: Option<bool>,
+    rule_options: RuleOptionOverrides,
 }
 
 #[derive(Debug, Clone)]
@@ -136,7 +150,11 @@ impl FilePolicy for LintConfig {
         let match_key = normalize_match_key(path, self.base_dir.as_deref());
         let mut state = BlockEvalState {
             rules: self.rules.clone(),
-            allow_doc_unicode: false,
+            options: RuleOptions {
+                limits: self.limits.clone(),
+                naming: self.naming.clone(),
+                ..RuleOptions::default()
+            },
             in_tests: false,
             code_file_lines: false,
             parser_override: None,
@@ -153,7 +171,7 @@ impl FilePolicy for LintConfig {
         let builtin_enabled = is_default_text_extension(extension)
             || state.parser_override.is_some()
             || state.matched_explicit_files;
-        let check_max_file_lines =
+        state.options.check_max_file_lines =
             !state.in_tests && (state.code_file_lines || state.parser_override.is_some());
         FilePlan {
             match_key,
@@ -161,19 +179,14 @@ impl FilePolicy for LintConfig {
             parser_override: state.parser_override,
             builtin_enabled,
             in_tests: state.in_tests,
-            options: RuleOptions {
-                limits: self.limits.clone(),
-                naming: self.naming.clone(),
-                allow_doc_unicode: state.allow_doc_unicode,
-                check_max_file_lines,
-            },
+            options: state.options,
         }
     }
 }
 
 struct BlockEvalState {
     rules: HashMap<String, Severity>,
-    allow_doc_unicode: bool,
+    options: RuleOptions,
     in_tests: bool,
     code_file_lines: bool,
     parser_override: Option<ParserKind>,
@@ -198,9 +211,6 @@ fn apply_matching_blocks(
                 .iter()
                 .map(|(rule_id, severity)| (rule_id.clone(), *severity)),
         );
-        if let Some(flag) = block.allow_doc_unicode {
-            state.allow_doc_unicode = flag;
-        }
         if let Some(flag) = block.test_scope {
             state.in_tests = flag;
         }
@@ -210,6 +220,7 @@ fn apply_matching_blocks(
         if block.parser.is_some() {
             state.parser_override = block.parser;
         }
+        block.rule_options.apply_to(&mut state.options);
     }
 }
 
@@ -234,9 +245,15 @@ fn compile_default_blocks(catalog: &RuleCatalog) -> io::Result<Vec<CompiledConfi
             files,
             parser: None,
             rules,
-            allow_doc_unicode: preset_block.allow_doc_unicode,
             test_scope: preset_block.test_scope,
             check_max_file_lines: preset_block.check_max_file_lines,
+            rule_options: RuleOptionOverrides {
+                allowed_chars: AllowedCharsOverrides {
+                    allow_doc_unicode: preset_block.allow_doc_unicode,
+                    ..AllowedCharsOverrides::default()
+                },
+                ..RuleOptionOverrides::default()
+            },
         });
     }
     Ok(blocks)
@@ -377,13 +394,18 @@ fn compile_config_block(
         })?),
         None => None,
     };
+    let rule_options = RuleOptionOverrides {
+        allowed_chars: AllowedCharsOverrides::compile(spec.allowed_chars)?,
+        markdown: spec.markdown,
+        graph: spec.graph,
+    };
     Ok(CompiledConfigBlock {
         files,
         parser,
         rules: spec.rules,
-        allow_doc_unicode: spec.allow_doc_unicode,
         test_scope: spec.test_scope,
         check_max_file_lines: None,
+        rule_options,
     })
 }
 

@@ -1,13 +1,19 @@
+use unicode_general_category::get_general_category;
+
 use crate::engine::{
-    Diagnostic, LintEvent, Rule, RuleContext, RuleDescriptor, Severity, Subscriptions, TestScope,
+    AllowedCharsOptions, Diagnostic, LintEvent, Rule, RuleContext, RuleDescriptor, Severity,
+    Subscriptions, TestScope,
 };
 
-const ASCII_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
-    "text/ascii",
+const ALLOWED_CHARS_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
+    "text/allowed-chars",
     Severity::Error,
     Severity::Error,
     TestScope::Enforced,
 )];
+
+const DEFAULT_LANGUAGE_CATEGORIES: &[&str] =
+    &["Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd"];
 
 const MAX_FILE_LINES_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
     "text/max-file-lines",
@@ -16,11 +22,11 @@ const MAX_FILE_LINES_DESCRIPTORS: &[RuleDescriptor] = &[RuleDescriptor::builtin(
     TestScope::Skipped,
 )];
 
-pub struct AsciiRule;
+pub struct AllowedCharsRule;
 
-impl Rule for AsciiRule {
+impl Rule for AllowedCharsRule {
     fn descriptors(&self) -> &[RuleDescriptor] {
-        ASCII_DESCRIPTORS
+        ALLOWED_CHARS_DESCRIPTORS
     }
 
     fn subscriptions(&self) -> Subscriptions {
@@ -34,9 +40,9 @@ impl Rule for AsciiRule {
         let LintEvent::File(file_event) = event else {
             return;
         };
-        check_ascii(
+        check_allowed_chars(
             file_event.content,
-            context.options.allow_doc_unicode,
+            &context.options.allowed_chars,
             context,
             out,
         );
@@ -185,7 +191,50 @@ fn consume_emoji_sequence(chars: &[(usize, char)], start: usize) -> usize {
     consumed
 }
 
-fn find_disallowed_char(line: &str, allow_doc_unicode: bool) -> Option<(usize, char)> {
+fn is_emoji_control_mark(character: char) -> bool {
+    let codepoint = character as u32;
+    matches!(
+        codepoint,
+        0x200D | 0x20E3 | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
+    )
+}
+
+fn is_default_language_char(character: char) -> bool {
+    if is_emoji_control_mark(character) {
+        return false;
+    }
+    DEFAULT_LANGUAGE_CATEGORIES.contains(&get_general_category(character).abbreviation())
+}
+
+fn is_allowed_character(character: char, options: &AllowedCharsOptions) -> bool {
+    if character.is_ascii()
+        || is_default_language_char(character)
+        || (options.allow_doc_unicode && is_doc_symbol(character))
+    {
+        return true;
+    }
+    let codepoint = character as u32;
+    if options
+        .allow_ranges
+        .iter()
+        .any(|&(start, end)| codepoint >= start && codepoint <= end)
+    {
+        return true;
+    }
+    if !options.allow_categories.is_empty() {
+        let abbreviation = get_general_category(character).abbreviation();
+        if options
+            .allow_categories
+            .iter()
+            .any(|allowed| allowed == abbreviation)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_disallowed_char(line: &str, options: &AllowedCharsOptions) -> Option<(usize, char)> {
     if line.is_ascii() {
         return None;
     }
@@ -197,7 +246,7 @@ fn find_disallowed_char(line: &str, allow_doc_unicode: bool) -> Option<(usize, c
             offset += emoji_len;
             continue;
         }
-        if character.is_ascii() || (allow_doc_unicode && is_doc_symbol(character)) {
+        if is_allowed_character(character, options) {
             offset += 1;
             continue;
         }
@@ -206,19 +255,19 @@ fn find_disallowed_char(line: &str, allow_doc_unicode: bool) -> Option<(usize, c
     None
 }
 
-fn check_ascii(
+fn check_allowed_chars(
     content: &str,
-    allow_doc_unicode: bool,
+    options: &AllowedCharsOptions,
     context: &RuleContext<'_>,
     out: &mut Vec<Diagnostic>,
 ) {
     for (line_index, line) in content.lines().enumerate() {
-        if let Some((column_index, bad_char)) = find_disallowed_char(line, allow_doc_unicode) {
+        if let Some((column_index, bad_char)) = find_disallowed_char(line, options) {
             context.emit(
                 line_index + 1,
                 column_index + 1,
-                "text/ascii",
-                format!("Disallowed non-ASCII character U+{:04X}", bad_char as u32),
+                "text/allowed-chars",
+                format!("Disallowed character U+{:04X}", bad_char as u32),
                 out,
             );
         }
@@ -234,7 +283,8 @@ mod tests {
     use super::*;
 
     fn test_catalog() -> RuleCatalog {
-        let rules: Vec<Box<dyn Rule>> = vec![Box::new(AsciiRule), Box::new(MaxFileLinesRule)];
+        let rules: Vec<Box<dyn Rule>> =
+            vec![Box::new(AllowedCharsRule), Box::new(MaxFileLinesRule)];
         RuleCatalog::from_rules(&rules)
     }
 
@@ -242,14 +292,12 @@ mod tests {
     fn allows_doc_unicode_symbols_only_when_enabled() {
         let catalog = test_catalog();
         let rules = catalog.default_rules(Profile::Strict);
-        let md_options = RuleOptions {
-            allow_doc_unicode: true,
-            ..RuleOptions::default()
-        };
+        let mut md_options = RuleOptions::default();
+        md_options.allowed_chars.allow_doc_unicode = true;
         let md_context =
             RuleContext::for_test(Path::new("README.md"), None, &md_options, &rules, &catalog);
         let mut md_out = Vec::new();
-        AsciiRule.on_event(
+        AllowedCharsRule.on_event(
             LintEvent::File(FileEvent {
                 content: "ok \u{2192} done \u{2500}\u{2014}end",
             }),
@@ -257,14 +305,14 @@ mod tests {
             &mut md_out,
         );
         assert_eq!(md_out.len(), 1);
-        assert_eq!(md_out[0].rule, "text/ascii");
+        assert_eq!(md_out[0].rule, "text/allowed-chars");
         assert!(md_out[0].message.contains("U+2014"));
 
         let rs_options = RuleOptions::default();
         let rs_context =
             RuleContext::for_test(Path::new("demo.rs"), None, &rs_options, &rules, &catalog);
         let mut rs_out = Vec::new();
-        AsciiRule.on_event(
+        AllowedCharsRule.on_event(
             LintEvent::File(FileEvent {
                 content: "// \u{2192}\n",
             }),
@@ -276,6 +324,76 @@ mod tests {
     }
 
     #[test]
+    fn allows_unicode_language_scripts_by_default_and_rejects_controls_and_typographic_punct() {
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let options = RuleOptions::default();
+        let context =
+            RuleContext::for_test(Path::new("strings.rs"), None, &options, &rules, &catalog);
+        let mut allowed_out = Vec::new();
+        AllowedCharsRule.on_event(
+            LintEvent::File(FileEvent {
+                content: "caf\u{00E9} \u{0928}\u{092E}\u{0938}\u{094D}\u{0924}\u{0947} \u{65E5}\u{672C}\u{8A9E} \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{041F}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} \u{0967}\u{0968}\u{0969}\n",
+            }),
+            &context,
+            &mut allowed_out,
+        );
+        assert!(allowed_out.is_empty(), "{allowed_out:?}");
+
+        for rejected_sample in [
+            "a\u{2014}b\n",
+            "a\u{201C}b\n",
+            "a\u{200B}b\n",
+            "a\u{00A0}b\n",
+        ] {
+            let mut rejected_out = Vec::new();
+            AllowedCharsRule.on_event(
+                LintEvent::File(FileEvent {
+                    content: rejected_sample,
+                }),
+                &context,
+                &mut rejected_out,
+            );
+            assert_eq!(
+                rejected_out.len(),
+                1,
+                "expected reject for {rejected_sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn honors_allowed_chars_ranges_and_categories() {
+        let catalog = test_catalog();
+        let rules = catalog.default_rules(Profile::Strict);
+        let mut options = RuleOptions::default();
+        options.allowed_chars.allow_ranges = vec![(0x2013, 0x2013)];
+        options.allowed_chars.allow_categories = vec!["So".to_string(), "Sk".to_string()];
+        let context =
+            RuleContext::for_test(Path::new("guide.md"), None, &options, &rules, &catalog);
+        let mut allowed_out = Vec::new();
+        AllowedCharsRule.on_event(
+            LintEvent::File(FileEvent {
+                content: "range \u{2013} symbol \u{00A9} caret \u{005E}\n",
+            }),
+            &context,
+            &mut allowed_out,
+        );
+        assert!(allowed_out.is_empty(), "{allowed_out:?}");
+
+        let mut rejected_out = Vec::new();
+        AllowedCharsRule.on_event(
+            LintEvent::File(FileEvent {
+                content: "dash \u{2014} end\n",
+            }),
+            &context,
+            &mut rejected_out,
+        );
+        assert_eq!(rejected_out.len(), 1);
+        assert!(rejected_out[0].message.contains("U+2014"));
+    }
+
+    #[test]
     fn accepts_valid_emoji_sequences_and_rejects_lone_modifiers() {
         let catalog = test_catalog();
         let rules = catalog.default_rules(Profile::Strict);
@@ -283,7 +401,7 @@ mod tests {
         let rs_context =
             RuleContext::for_test(Path::new("demo.rs"), None, &rs_options, &rules, &catalog);
         let mut emoji_out = Vec::new();
-        AsciiRule.on_event(
+        AllowedCharsRule.on_event(
             LintEvent::File(FileEvent {
                 content: "let badge = \"\u{1F680} \u{2705} \u{1F1EE}\u{1F1F3} \u{1F469}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3} \u{2764}\u{FE0F} \u{1F44D}\u{1F3FD}\";\n",
             }),
@@ -305,7 +423,7 @@ mod tests {
             "\u{1FA00}\n",
         ] {
             let mut rejected = Vec::new();
-            AsciiRule.on_event(
+            AllowedCharsRule.on_event(
                 LintEvent::File(FileEvent {
                     content: bad_sample,
                 }),

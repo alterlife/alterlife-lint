@@ -2,7 +2,7 @@
 
 `alterlife-lint` is a standalone Rust binary for deterministic linting and AST indexing. It requires no Node, Python, or language server at runtime.
 
-- **`lint`**: parses supported source files with Tree-sitter and checks text files against configurable rules (`text/*`, `complexity/*`, `hygiene/*`, `naming/*`) and custom regex rules (`[[custom_rules]]`).
+- **`lint`**: parses supported source files and Markdown documents with Tree-sitter, checks files against configurable rules (`text/*`, `complexity/*`, `hygiene/*`, `naming/*`, `markdown/*`, `graph/*`), and runs custom rules (`[[custom_rules]]` with `match = "file"`, `"node_text"`, or `"ast_query"`).
 - **`index`**: parses supported source files with Tree-sitter and prints top-level symbols and imports as JSON.
 
 See [docs/rules.md](docs/rules.md) for the rule list and defaults.
@@ -18,8 +18,8 @@ See [docs/rules.md](docs/rules.md) for the rule list and defaults.
 | Python | `.py` | `python` | Tree-sitter Python AST. `tmp_path` is exempt from naming checks in tests. |
 | Astro | `.astro` | -- (embedded) | Extracts `---` frontmatter and executable `<script>` tags as TypeScript with original line offsets. `hygiene/unused-private-fn` is off by default. |
 | Svelte | `.svelte` | -- (embedded) | Extracts executable `<script>` tags (JS by default, TS for `lang="ts"`) with original line offsets. `hygiene/unused-private-fn` is off by default. |
-| Markdown | `.md` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). Emoji sequences are allowed globally; `allow_doc_unicode` adds arrows, box-drawing, block elements, geometric shapes, and Braille. |
-| Config / Style | `.json`, `.yml`, `.yaml`, `.toml`, `.css` | -- (text only) | File-level checks only (`text/ascii`, `[[custom_rules]]`). |
+| Markdown | `.md` | -- (built-in) | Tree-sitter Markdown AST (`tree-sitter-md`) for `markdown/*`, `graph/*`, and `match = "node_text"` custom rules (parsed lazily only when active). Emoji sequences and Unicode letters/marks/digits are allowed globally; `[config.allowed_chars].allow_doc_unicode` adds arrows, box-drawing, block elements, geometric shapes, and Braille. |
+| Config / Style | `.json`, `.yml`, `.yaml`, `.toml`, `.css` | -- (text only) | File-level checks only (`text/allowed-chars`, `[[custom_rules]]`). |
 
 Custom extensions can be mapped to an AST parser with `[[config]]` and `parser = "<name>"`.
 
@@ -54,7 +54,7 @@ cargo install --git https://github.com/alterlife/alterlife-lint
 
 ### `lint`
 
-`--profile strict` is the default (`error` on all rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/ascii`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`.
+`--profile strict` is the default (`error` on all 22 code/text/hygiene/naming rules). `--profile standard` keeps the 6 core rules (`hygiene/syntax`, `text/allowed-chars`, `hygiene/no-todo`, `hygiene/no-suppression`, `naming/transition-id`, `naming/gof-pattern`) at `error` and downgrades the other 16 rules to `warn`. The 4 `markdown/*` and `graph/*` rules default to `off` in both profiles until explicitly enabled.
 
 ```sh
 alterlife-lint lint .
@@ -132,11 +132,28 @@ allow_functions = ["routeHandler"]
 
 [[config]]
 files = ["notes/**"]
-rules = { "text/ascii" = "warn" }
+rules = { "text/allowed-chars" = "warn" }
 
 [[config]]
 files = ["**/*.custom"]
 parser = "typescript"
+
+[[config]]
+files = ["docs/**/*.md"]
+rules = { "markdown/valid-line-refs" = "error", "graph/uncited-importers" = "review" }
+
+[config.allowed_chars]
+allow_ranges = [[8211, 8211]]
+allow_categories = ["So"]
+
+[config.markdown]
+frontmatter_keys = ["name", "description"]
+line_refs_skip_extensions = [".png", ".jpg", ".svg", ".lock"]
+line_refs_skip_names = ["generated/"]
+
+[config.graph]
+unresolved_refs_glossary = ["GlossaryTerm"]
+unresolved_refs_allow = ["allowed_sym"]
 
 [[custom_rules]]
 id = "custom/no-marker"
@@ -145,6 +162,23 @@ severity = "error"
 message = "Forbidden marker"
 files = ["notes/*.txt"]
 pattern = "forbidden_marker"
+
+[[custom_rules]]
+id = "custom/why-anchor"
+match = "node_text"
+selector = "prose" # prose | heading | inline_code | link | comment
+severity = "warn"
+message = "Avoid filler heading"
+files = ["**/*.md"]
+pattern = "(?i)why it matters"
+
+[[custom_rules]]
+id = "custom/no-unsafe-ast"
+match = "ast_query"
+severity = "error"
+message = "Avoid unsafe block"
+languages = ["rust"]
+query = "(unsafe_block) @match"
 ```
 
 Precedence order (later entries win):
@@ -171,4 +205,4 @@ flowchart LR
 
 - **Single-file AST scope**: Each file or embedded script unit is parsed in isolation without type checking or a cross-file call graph. Astro/Svelte scripts turn off `hygiene/unused-private-fn` by default.
 - **File discovery**: Honors `.gitignore`, skips directories listed in `HARD_IGNORED_DIRS` ([src/file_discovery.rs](src/file_discovery.rs)), applies `ignores` globs during `lint`, and drops binary or non-UTF-8 files.
-- **`lint` vs `index`**: `lint` runs built-in rules on default text extensions (plus paths matched by `parser` or explicit `[[config]].files` globs) and runs `match = "file"` `[[custom_rules]]` independently on matching UTF-8 files. `index` ignores `alterlife-lint.toml` and skips non-code files (`.md`, `.json`, `.yml`, `.yaml`, `.toml`, `.css`).
+- **`lint` vs `index`**: `lint` runs built-in rules on default text extensions (plus paths matched by `parser` or explicit `[[config]].files` globs), lazily parses Markdown and builds the file index or `ReferenceGraph` only when active document/graph rules require it, and runs `[[custom_rules]]` (`file`, `node_text`, `ast_query`) on matching UTF-8 files. `index` ignores `alterlife-lint.toml` and skips non-code files (`.md`, `.json`, `.yml`, `.yaml`, `.toml`, `.css`).

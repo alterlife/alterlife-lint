@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::parsers::LintLanguage;
+use crate::reference_graph::ReferenceGraph;
 
 use super::catalog::RuleCatalog;
 use super::registry::RuleFrame;
 use super::types::{
     Diagnostic, FileTarget, LintEvent, RuleDescriptor, RuleOptions, Severity, Subscriptions,
+    WorkspaceIndex, WorkspaceRequirement,
 };
 
 pub struct FixedDiagnostic<'a> {
@@ -32,6 +34,7 @@ pub struct RuleContext<'a> {
     pub options: &'a RuleOptions,
     rules: &'a HashMap<String, Severity>,
     catalog: &'a RuleCatalog,
+    workspace: Option<&'a dyn WorkspaceIndex>,
 }
 
 impl<'a> RuleContext<'a> {
@@ -43,7 +46,21 @@ impl<'a> RuleContext<'a> {
             options: &frame.plan.options,
             rules: &frame.plan.rules,
             catalog,
+            workspace: frame.workspace,
         }
+    }
+
+    pub fn workspace_root(&self) -> Option<&Path> {
+        self.workspace.map(WorkspaceIndex::root)
+    }
+
+    pub fn is_tracked_file(&self, relative_path: &Path) -> Option<bool> {
+        self.workspace
+            .and_then(|workspace| workspace.has_tracked_file(relative_path))
+    }
+
+    pub fn reference_graph(&self) -> Option<&ReferenceGraph> {
+        self.workspace.and_then(WorkspaceIndex::reference_graph)
     }
 
     pub fn is_active(&self, rule_id: &str) -> bool {
@@ -148,12 +165,19 @@ impl<'a> RuleContext<'a> {
             options,
             rules,
             catalog,
+            workspace: None,
         }
     }
 
     #[cfg(test)]
     pub fn with_tests(mut self, in_tests: bool) -> Self {
         self.in_tests = in_tests;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_workspace(mut self, workspace: &'a dyn WorkspaceIndex) -> Self {
+        self.workspace = Some(workspace);
         self
     }
 }
@@ -164,6 +188,10 @@ pub trait Rule: Sync {
 
     fn matches_target(&self, target: &FileTarget<'_>) -> bool {
         target.builtin_enabled
+    }
+
+    fn workspace_requirement(&self) -> WorkspaceRequirement {
+        WorkspaceRequirement::None
     }
 
     fn is_enabled(&self, context: &RuleContext<'_>) -> bool {

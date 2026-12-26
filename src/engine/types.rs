@@ -1,11 +1,14 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use tree_sitter::Node;
 
+use crate::parsers::markdown::MarkdownDocument;
 use crate::parsers::ParserKind;
+use crate::reference_graph::ReferenceGraph;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,10 +127,53 @@ impl RuleDescriptor {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct AllowedCharsOptions {
+    pub allow_doc_unicode: bool,
+    pub allow_ranges: Vec<(u32, u32)>,
+    pub allow_categories: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MarkdownOptions {
+    pub frontmatter_keys: Vec<String>,
+    pub line_refs_message: Option<String>,
+    pub line_refs_skip_extensions: Vec<String>,
+    pub line_refs_skip_names: Vec<String>,
+}
+
+impl Default for MarkdownOptions {
+    fn default() -> Self {
+        Self {
+            frontmatter_keys: Vec::new(),
+            line_refs_message: None,
+            line_refs_skip_extensions: vec![
+                ".png".to_string(),
+                ".jpg".to_string(),
+                ".jpeg".to_string(),
+                ".svg".to_string(),
+                ".gif".to_string(),
+                ".lock".to_string(),
+            ],
+            line_refs_skip_names: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GraphOptions {
+    pub uncited_importers_message: Option<String>,
+    pub unresolved_refs_message: Option<String>,
+    pub unresolved_refs_glossary: Vec<String>,
+    pub unresolved_refs_allow: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct RuleOptions {
     pub limits: LimitsConfig,
     pub naming: NamingConfig,
-    pub allow_doc_unicode: bool,
+    pub allowed_chars: AllowedCharsOptions,
+    pub markdown: MarkdownOptions,
+    pub graph: GraphOptions,
     pub check_max_file_lines: bool,
 }
 
@@ -135,6 +181,7 @@ pub struct RuleOptions {
 pub struct FileTarget<'a> {
     pub match_key: &'a str,
     pub builtin_enabled: bool,
+    pub is_markdown: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -148,12 +195,33 @@ pub struct FilePlan {
 }
 
 impl FilePlan {
-    pub fn target(&self) -> FileTarget<'_> {
+    pub fn target_for(&self, is_markdown: bool) -> FileTarget<'_> {
         FileTarget {
             match_key: &self.match_key,
             builtin_enabled: self.builtin_enabled,
+            is_markdown,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WorkspaceRequirement {
+    None,
+    ParseOnly,
+    FileIndex,
+    ReferenceGraph,
+}
+
+pub trait WorkspaceIndex: Sync {
+    fn root(&self) -> &Path;
+    fn ensure_graph_indexed(&self) -> io::Result<()>;
+    fn ensure_files_indexed(&self) -> io::Result<()> {
+        Ok(())
+    }
+    fn has_tracked_file(&self, _relative_path: &Path) -> Option<bool> {
+        None
+    }
+    fn reference_graph(&self) -> Option<&ReferenceGraph>;
 }
 
 pub trait FilePolicy {
@@ -171,6 +239,7 @@ pub enum NodeSelector {
 #[derive(Debug, Clone, Copy)]
 pub struct Subscriptions {
     pub file: bool,
+    pub document: bool,
     pub unit_enter: bool,
     pub unit_exit: bool,
     pub node_enter: &'static [NodeSelector],
@@ -180,6 +249,7 @@ impl Subscriptions {
     pub const fn none() -> Self {
         Self {
             file: false,
+            document: false,
             unit_enter: false,
             unit_exit: false,
             node_enter: &[],
@@ -193,7 +263,13 @@ pub struct FileEvent<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct DocumentEvent<'a> {
+    pub document: &'a MarkdownDocument,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct UnitEvent<'a> {
+    pub kind: ParserKind,
     pub root: Node<'a>,
     pub bytes: &'a [u8],
     pub line_offset: usize,
@@ -210,6 +286,7 @@ pub struct NodeEvent<'a> {
 #[derive(Debug, Clone, Copy)]
 pub enum LintEvent<'a> {
     File(FileEvent<'a>),
+    Document(DocumentEvent<'a>),
     UnitEnter(UnitEvent<'a>),
     UnitExit(UnitEvent<'a>),
     NodeEnter(NodeEvent<'a>),

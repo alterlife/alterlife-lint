@@ -1,5 +1,6 @@
 pub mod ecmascript;
 pub mod embedded_scripts;
+pub mod markdown;
 pub mod python;
 pub mod rust;
 pub mod symbol_sink;

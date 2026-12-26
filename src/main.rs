@@ -1,12 +1,17 @@
+use std::collections::HashSet;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use globset::GlobSet;
 
 use crate::config::{CustomRuleConfig, LintConfig};
-use crate::engine::{LintReport, Profile, RuleCatalog, RuleRegistry};
+use crate::engine::{LintReport, Profile, RuleCatalog, RuleRegistry, WorkspaceIndex};
 use crate::file_discovery::collect_target_files;
-use crate::rules::regex_rule::{compile_custom_rules, RegexRuleSpec};
+use crate::reference_graph::{canonicalize_root, collect_tracked_files, ReferenceGraph};
+use crate::rules::custom_rule::{compile_custom_rules, CustomRuleSpec};
 
 mod config;
 mod discover;
@@ -143,29 +148,123 @@ fn run_lint_command(
     }
 }
 
+struct LazyWorkspaceIndex {
+    root: PathBuf,
+    excludes: GlobSet,
+    tracked_files: OnceLock<HashSet<PathBuf>>,
+    graph: OnceLock<ReferenceGraph>,
+}
+
+impl LazyWorkspaceIndex {
+    fn new(root: PathBuf, excludes: GlobSet) -> Self {
+        Self {
+            root,
+            excludes,
+            tracked_files: OnceLock::new(),
+            graph: OnceLock::new(),
+        }
+    }
+}
+
+impl WorkspaceIndex for LazyWorkspaceIndex {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn ensure_graph_indexed(&self) -> io::Result<()> {
+        if self.graph.get().is_some() {
+            return Ok(());
+        }
+        let built = ReferenceGraph::build(&self.root, &self.excludes)?;
+        let _ = self.graph.set(built);
+        Ok(())
+    }
+
+    fn ensure_files_indexed(&self) -> io::Result<()> {
+        if self.graph.get().is_some() || self.tracked_files.get().is_some() {
+            return Ok(());
+        }
+        let canonical_root = canonicalize_root(&self.root)?;
+        let tracked = collect_tracked_files(&canonical_root, &self.excludes)?;
+        let _ = self.tracked_files.set(tracked);
+        Ok(())
+    }
+
+    fn has_tracked_file(&self, relative_path: &Path) -> Option<bool> {
+        if let Some(graph) = self.graph.get() {
+            return Some(graph.has_tracked_file(relative_path));
+        }
+        self.tracked_files
+            .get()
+            .map(|tracked| tracked.contains(relative_path))
+    }
+
+    fn reference_graph(&self) -> Option<&ReferenceGraph> {
+        self.graph.get()
+    }
+}
+
 fn execute_lint(
     paths: &[PathBuf],
     config_path: Option<&Path>,
     profile: Option<Profile>,
-) -> std::io::Result<LintReport> {
+) -> io::Result<LintReport> {
     let builtin_rules = rules::builtin_rules();
     let catalog = RuleCatalog::from_rules(&builtin_rules);
     let (config, custom_configs) = LintConfig::load(config_path, profile, paths, &catalog)?;
-    let custom_specs = custom_configs.into_iter().map(to_regex_rule_spec).collect();
+    let custom_specs = custom_configs
+        .into_iter()
+        .map(to_custom_rule_spec)
+        .collect();
     let custom_rules = compile_custom_rules(custom_specs)?;
     let files = collect_target_files(paths, &config.excludes, config.base_dir.as_deref())?;
     let registry = RuleRegistry::new(catalog, builtin_rules, custom_rules);
-    engine::run_lint(&files, &registry, &config)
+    let workspace_root = config
+        .base_dir
+        .clone()
+        .unwrap_or_else(|| infer_workspace_root(paths));
+    let workspace = LazyWorkspaceIndex::new(workspace_root, config.excludes.clone());
+    engine::run_lint(&files, &registry, &config, Some(&workspace))
 }
 
-fn to_regex_rule_spec(config: CustomRuleConfig) -> RegexRuleSpec {
-    RegexRuleSpec {
+fn infer_workspace_root(paths: &[PathBuf]) -> PathBuf {
+    let mut iter = paths.iter().map(|path| {
+        if path.is_file() {
+            path.parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        } else {
+            path.clone()
+        }
+    });
+    let Some(mut common) = iter.next() else {
+        return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    };
+    for next in iter {
+        while !next.starts_with(&common) {
+            if !common.pop() {
+                return std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            }
+        }
+    }
+    if common.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        common
+    }
+}
+
+fn to_custom_rule_spec(config: CustomRuleConfig) -> CustomRuleSpec {
+    CustomRuleSpec {
         id: config.id,
         match_kind: config.match_kind,
         severity: config.severity,
         message: config.message,
         files: config.files,
         pattern: config.pattern,
+        selector: config.selector,
+        languages: config.languages,
+        query: config.query,
     }
 }
 
