@@ -71,10 +71,14 @@ impl Rule for RequireFrontmatterRule {
 }
 
 fn has_top_level_key(raw: &str, key: &str) -> bool {
-    let prefix = format!("{key}:");
     raw.lines().any(|line| {
-        let trimmed = line.trim_end();
-        trimmed == prefix || trimmed.starts_with(&format!("{prefix} "))
+        let Some(after_key) = line.trim_end().strip_prefix(key) else {
+            return false;
+        };
+        let Some(after_colon) = after_key.strip_prefix(':') else {
+            return false;
+        };
+        after_colon.is_empty() || after_colon.starts_with([' ', '\t'])
     })
 }
 
@@ -128,5 +132,6 @@ mod tests {
         .is_empty());
         let nested = run_rule("---\n  name: indented\n---\n", &["name"]);
         assert_eq!(nested.len(), 1);
+        assert!(run_rule("---\nname:\ttabbed\n---\n", &["name"]).is_empty());
     }
 }

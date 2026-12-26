@@ -314,7 +314,7 @@ fn resolves_doc_relative_line_refs_when_cwd_differs_from_workspace_root() {
     let _ = fs::remove_dir_all(&work_dir);
     fs::create_dir_all(work_dir.join("docs/sub")).unwrap();
     fs::write(work_dir.join("docs/sub/sibling.rs"), "pub fn ok() {}\n").unwrap();
-    fs::write(work_dir.join("docs/sub/spec.md"), "See sibling.rs:1\n").unwrap();
+    fs::write(work_dir.join("docs/sub/spec.md"), "See `sibling.rs:1`\n").unwrap();
     let config_body =
         "[rules]\n\"markdown/valid-line-refs\" = \"error\"\n\"graph/unresolved-refs\" = \"error\"\n";
     fs::write(work_dir.join("lint.toml"), config_body).unwrap();

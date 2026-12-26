@@ -64,7 +64,15 @@ impl Rule for ValidLineRefsRule {
         let markdown_options = &context.options.markdown;
         let canonical_root = context
             .workspace_root()
-            .or_else(|| context.path.parent())
+            .or_else(|| {
+                context.path.parent().map(|parent| {
+                    if parent.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        parent
+                    }
+                })
+            })
             .and_then(|root| fs::canonicalize(root).ok());
         let mut line_count_cache: HashMap<PathBuf, Result<usize, TargetReadError>> = HashMap::new();
         for line_ref in &document_event.document.line_refs {
