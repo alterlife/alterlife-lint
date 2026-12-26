@@ -138,6 +138,8 @@ Prints `[]` with exit code `0` when no symbols match. Exits `2` for a missing or
 
 ### `check-citations`
 
+Extracts `path:line`, `path:start-end`, and `[label](path#Lstart[-Lend])` references from Markdown prose, inline code, and links (skipping frontmatter, code blocks, and URLs), then checks whether each target resolves to a tracked UTF-8 file under `--root` and whether the cited line or range falls within the file's line count.
+
 ```sh
 alterlife-lint check-citations --root . docs/ README.md
 ```
@@ -156,7 +158,7 @@ alterlife-lint check-citations --root . docs/ README.md
 ]
 ```
 
-Always exits `0` after printing JSON (including `[]` or when citations have `exists: false` or `in_bounds: false`; use `lint` with `markdown/valid-line-refs = "error"` as a blocking gate). Exits `2` for a missing or non-directory `--root`, or a missing input path. Relative input paths resolve under `--root` first and fall back to the current working directory, allowing external Markdown documents to be checked against `--root`. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), omits default non-text extensions (`.png`, `.jpg`, `.jpeg`, `.svg`, `.gif`, `.lock`), and deduplicates Markdown inputs by canonical path.
+Prints JSON and exits `0` even when citations are missing (`exists: false`) or out of bounds / unreadable (`in_bounds: false`), or when no citations are found (`[]`). Use `lint` with `markdown/valid-line-refs = "error"` as a blocking CI gate. Exits `2` for a missing or non-directory `--root`, or a missing input path. Relative input paths resolve under `--root` first and fall back to the current working directory (so external Markdown files can be checked against `--root`), non-`.md` files and default non-text target extensions (`.png`, `.jpg`, `.jpeg`, `.svg`, `.gif`, `.lock`) are skipped, `.gitignore` and default ignored directories apply (not `alterlife-lint.toml` `ignores`), and duplicate Markdown inputs are deduplicated by canonical path.
 
 ## CI (GitHub Actions)
 
