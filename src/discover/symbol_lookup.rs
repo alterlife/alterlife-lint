@@ -5,17 +5,17 @@ use globset::GlobSet;
 use serde::Serialize;
 
 use crate::file_discovery::normalize_match_path;
-use crate::reference_graph::{canonicalize_root, ReferenceGraph, SymbolHit};
+use crate::reference_graph::{ReferenceGraph, SymbolHit};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SymbolOutput {
+pub struct SymbolHitOutput {
     pub name: String,
     pub kind: String,
     pub path: String,
     pub line: usize,
 }
 
-impl From<SymbolHit> for SymbolOutput {
+impl From<SymbolHit> for SymbolHitOutput {
     fn from(hit: SymbolHit) -> Self {
         Self {
             name: hit.name,
@@ -28,10 +28,9 @@ impl From<SymbolHit> for SymbolOutput {
 
 pub fn run_find_symbols(root: &Path, names: &[String]) -> io::Result<String> {
     validate_symbol_names(names)?;
-    let canonical_root = canonicalize_root(root)?;
-    let graph = ReferenceGraph::build(&canonical_root, &GlobSet::empty())?;
+    let graph = ReferenceGraph::build(root, &GlobSet::empty())?;
     let hits = graph.find_symbols(names);
-    let outputs: Vec<SymbolOutput> = hits.into_iter().map(SymbolOutput::from).collect();
+    let outputs: Vec<SymbolHitOutput> = hits.into_iter().map(SymbolHitOutput::from).collect();
     serde_json::to_string(&outputs).map_err(io::Error::other)
 }
 
@@ -73,10 +72,10 @@ mod tests {
             path: PathBuf::from("./src\\auth\\mod.rs"),
             line: 7,
         };
-        let output = SymbolOutput::from(hit);
+        let output = SymbolHitOutput::from(hit);
         assert_eq!(
             output,
-            SymbolOutput {
+            SymbolHitOutput {
                 name: "verify".to_string(),
                 kind: "function".to_string(),
                 path: "src/auth/mod.rs".to_string(),

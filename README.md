@@ -102,7 +102,7 @@ alterlife-lint find-symbols --root . --name verifyToken --name createRouter
 ]
 ```
 
-Prints `[]` with exit code `0` when no symbols match. Exits `2` for a missing or non-directory `--root`, or an empty/whitespace `--name`.
+Prints `[]` with exit code `0` when no symbols match. Exits `2` for a missing or non-directory `--root`, or an empty/whitespace `--name`. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), and reuses the same Tree-sitter symbol extractors as `index` (top-level declarations in JS/TS/Astro/Svelte and Python; top-level, `impl`, nested items, and `#[cfg(test)]` modules in Rust).
 
 ## CI (GitHub Actions)
 
