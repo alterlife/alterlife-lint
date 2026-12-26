@@ -5,6 +5,8 @@ pub struct ImportEntry {
     pub module: String,
     pub symbol: Option<String>,
     pub line: usize,
+    pub is_mod_decl: bool,
+    pub inline_mod_depth: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +20,7 @@ pub struct SymbolEntry {
 pub struct IndexSink<'a> {
     pub bytes: &'a [u8],
     pub line_offset: usize,
+    pub inline_mod_depth: usize,
     pub imports: Vec<ImportEntry>,
     pub symbols: Vec<SymbolEntry>,
 }
@@ -27,6 +30,7 @@ impl<'a> IndexSink<'a> {
         Self {
             bytes,
             line_offset,
+            inline_mod_depth: 0,
             imports: Vec::new(),
             symbols: Vec::new(),
         }
@@ -37,6 +41,18 @@ impl<'a> IndexSink<'a> {
             module,
             symbol,
             line,
+            is_mod_decl: false,
+            inline_mod_depth: self.inline_mod_depth,
+        });
+    }
+
+    pub fn push_mod_decl(&mut self, module: String, line: usize) {
+        self.imports.push(ImportEntry {
+            module,
+            symbol: None,
+            line,
+            is_mod_decl: true,
+            inline_mod_depth: self.inline_mod_depth,
         });
     }
 

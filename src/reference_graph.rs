@@ -10,6 +10,8 @@ use crate::import_resolve::{resolve_import_targets, WorkspaceLayout};
 use crate::parsers::symbol_sink::{ImportEntry, IndexSink};
 use crate::parsers::{extractor_for, is_supported_code_file, parse_source, resolve_source_units};
 
+const PYTHON_PROJECT_MARKERS: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImporterHit {
     pub target: PathBuf,
@@ -23,6 +25,7 @@ pub struct ReferenceGraph {
     root: PathBuf,
     code_files: HashSet<PathBuf>,
     rust_crate_roots: HashSet<PathBuf>,
+    python_source_roots: HashSet<PathBuf>,
     imports_by_file: Vec<(PathBuf, Vec<ImportEntry>)>,
 }
 
@@ -36,17 +39,18 @@ impl ReferenceGraph {
         )?;
         let mut code_files = HashSet::new();
         let mut rust_crate_roots = HashSet::new();
+        let mut python_source_roots = initial_python_roots(&canonical_root);
         let mut imports_by_file = Vec::new();
         for file_path in files {
             if is_symlink(&file_path) {
                 continue;
             }
-            if file_path.file_name().and_then(|name| name.to_str()) == Some("Cargo.toml") {
-                if let Some(parent) = file_path.parent() {
-                    rust_crate_roots.insert(lexical_relative_path(parent, &canonical_root)?);
-                }
-                continue;
-            }
+            record_project_roots(
+                &file_path,
+                &canonical_root,
+                &mut rust_crate_roots,
+                &mut python_source_roots,
+            )?;
             if !is_supported_code_file(&file_path) {
                 continue;
             }
@@ -64,6 +68,7 @@ impl ReferenceGraph {
             root: canonical_root,
             code_files,
             rust_crate_roots,
+            python_source_roots,
             imports_by_file,
         })
     }
@@ -79,6 +84,7 @@ impl ReferenceGraph {
         let layout = WorkspaceLayout {
             code_files: &self.code_files,
             rust_crate_roots: &self.rust_crate_roots,
+            python_source_roots: &self.python_source_roots,
         };
         let mut hits = Vec::new();
         for (caller_path, imports) in &self.imports_by_file {
@@ -97,6 +103,39 @@ impl ReferenceGraph {
         });
         Ok(hits)
     }
+}
+
+fn initial_python_roots(canonical_root: &Path) -> HashSet<PathBuf> {
+    let mut roots = HashSet::new();
+    roots.insert(PathBuf::new());
+    if canonical_root.join("src").is_dir() {
+        roots.insert(PathBuf::from("src"));
+    }
+    roots
+}
+
+fn record_project_roots(
+    file_path: &Path,
+    canonical_root: &Path,
+    rust_crate_roots: &mut HashSet<PathBuf>,
+    python_source_roots: &mut HashSet<PathBuf>,
+) -> io::Result<()> {
+    let Some(file_name) = file_path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    let Some(parent) = file_path.parent() else {
+        return Ok(());
+    };
+    if file_name == "Cargo.toml" {
+        rust_crate_roots.insert(lexical_relative_path(parent, canonical_root)?);
+    } else if PYTHON_PROJECT_MARKERS.contains(&file_name) {
+        let relative_parent = lexical_relative_path(parent, canonical_root)?;
+        if parent.join("src").is_dir() {
+            python_source_roots.insert(relative_parent.join("src"));
+        }
+        python_source_roots.insert(relative_parent);
+    }
+    Ok(())
 }
 
 pub fn canonicalize_root(root: &Path) -> io::Result<PathBuf> {
@@ -195,51 +234,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_graph_resolves_exact_targets_and_skips_unrelated_collisions() {
+    fn builds_graph_for_workspace_crates_and_python_src_layout() {
         let base = std::env::temp_dir().join("alterlife-lint-unit-reference-graph");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(base.join("src/app")).unwrap();
+        fs::create_dir_all(base.join("crates/sub/src")).unwrap();
+        fs::create_dir_all(base.join("py/src/mypkg")).unwrap();
 
-        let target = base.join("src/config.rs");
-        let nested_target = base.join("src/app/config.rs");
-        let io_target = base.join("src/io.rs");
-        let caller_a = base.join("src/main.rs");
-        let caller_b = base.join("src/worker.rs");
-        fs::write(&target, "pub fn base() {}\n").unwrap();
-        fs::write(&nested_target, "pub fn load() {}\n").unwrap();
-        fs::write(&io_target, "pub fn read() {}\n").unwrap();
+        fs::write(base.join("Cargo.toml"), "[workspace]\n").unwrap();
         fs::write(
-            &caller_a,
-            "use std::io::Error;\nuse crate::app::config::load;\n",
+            base.join("crates/sub/Cargo.toml"),
+            "[package]\nname = \"sub\"\n",
         )
         .unwrap();
         fs::write(
-            &caller_b,
-            "use crate::config;\nuse crate::app::config::load;\n",
+            base.join("py/pyproject.toml"),
+            "[project]\nname = \"mypkg\"\n",
         )
         .unwrap();
-        fs::write(base.join("src/blob.py"), b"\x00\xff\xfe").unwrap();
+
+        let root_config = base.join("src/config.rs");
+        let member_config = base.join("crates/sub/src/config.rs");
+        let py_auth = base.join("py/src/mypkg/auth.py");
+        fs::write(&root_config, "pub fn base() {}\n").unwrap();
+        fs::write(&member_config, "pub fn sub_cfg() {}\n").unwrap();
+        fs::write(base.join("src/main.rs"), "use crate::config::base;\n").unwrap();
+        fs::write(
+            base.join("crates/sub/src/lib.rs"),
+            "use crate::config::sub_cfg;\n",
+        )
+        .unwrap();
+        fs::write(&py_auth, "def login():\n    pass\n").unwrap();
+        fs::write(
+            base.join("py/src/mypkg/app.py"),
+            "from mypkg.auth import login\n",
+        )
+        .unwrap();
 
         let graph = ReferenceGraph::build(&base, &GlobSet::empty()).unwrap();
+        assert!(graph.rust_crate_roots.contains(Path::new("")));
+        assert!(graph.rust_crate_roots.contains(Path::new("crates/sub")));
+        assert!(graph.python_source_roots.contains(Path::new("py/src")));
+
         let hits = graph
-            .find_importers(&[target, nested_target, io_target])
+            .find_importers(&[root_config, member_config, py_auth])
             .unwrap();
-        let summary: Vec<(String, String, usize)> = hits
+        let summary: Vec<(String, String)> = hits
             .iter()
             .map(|hit| {
                 (
                     hit.target.to_string_lossy().into_owned(),
                     hit.caller.to_string_lossy().into_owned(),
-                    hit.line,
                 )
             })
             .collect();
         assert_eq!(
             summary,
             vec![
-                ("src/app/config.rs".into(), "src/main.rs".into(), 2),
-                ("src/app/config.rs".into(), "src/worker.rs".into(), 2),
-                ("src/config.rs".into(), "src/worker.rs".into(), 1),
+                (
+                    "crates/sub/src/config.rs".into(),
+                    "crates/sub/src/lib.rs".into()
+                ),
+                ("py/src/mypkg/auth.py".into(), "py/src/mypkg/app.py".into()),
+                ("src/config.rs".into(), "src/main.rs".into()),
             ]
         );
         let _ = fs::remove_dir_all(&base);

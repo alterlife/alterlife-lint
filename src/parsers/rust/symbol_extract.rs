@@ -26,9 +26,16 @@ fn visit_rust_node(node: Node<'_>, sink: &mut IndexSink<'_>) {
     if let Some(sym_kind) = rust_symbol_kind(node.kind()) {
         sink.push_named_symbol(node, sym_kind);
     }
+    let is_inline_mod = node.kind() == "mod_item" && node.child_by_field_name("body").is_some();
+    if is_inline_mod {
+        sink.inline_mod_depth += 1;
+    }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         visit_rust_node(child, sink);
+    }
+    if is_inline_mod {
+        sink.inline_mod_depth -= 1;
     }
 }
 
@@ -52,7 +59,7 @@ fn extract_external_mod(node: Node<'_>, sink: &mut IndexSink<'_>) {
     }
     if let Some(name) = field_text(node, "name", sink.bytes) {
         let line = node.start_position().row + 1 + sink.line_offset;
-        sink.push_import(name.to_string(), None, line);
+        sink.push_mod_decl(name.to_string(), line);
     }
 }
 
