@@ -515,3 +515,70 @@ pattern = \"alpha\\\\nbeta\"
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn disables_all_builtin_rules_with_preset_none_even_under_strict_profile() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-test-config-preset-none");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    fs::write(
+        work_dir.join("dirty.py"),
+        "# TODO: leave alone\nx = 1\ndef handle_data(a, b, c, d, e, f):\n    return True\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("guide.md"),
+        "Ref: dirty.py:1\nBad: dirty.py:99\n",
+    )
+    .unwrap();
+    let config_path = work_dir.join("doc-only.toml");
+    fs::write(
+        &config_path,
+        "\
+extends = [\"preset:none\"]
+
+[[config]]
+files = [\"**/*.md\"]
+rules = { \"markdown/valid-line-refs\" = \"error\" }
+
+[[custom_rules]]
+id = \"custom/no-todo-marker\"
+match = \"file\"
+severity = \"warn\"
+message = \"Marker found\"
+files = [\"**/*.md\"]
+pattern = \"Bad:\"
+",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args([
+            "lint",
+            "--format",
+            "json",
+            "--profile",
+            "strict",
+            "--config",
+        ])
+        .arg(&config_path)
+        .arg(&work_dir)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = parsed.as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(entries.iter().all(|entry| entry["path"]
+        .as_str()
+        .is_some_and(|path| path.ends_with("guide.md"))));
+    assert!(entries
+        .iter()
+        .any(|entry| entry["rule"] == "markdown/valid-line-refs" && entry["severity"] == "error"));
+    assert!(entries
+        .iter()
+        .any(|entry| entry["rule"] == "custom/no-todo-marker" && entry["severity"] == "warn"));
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
