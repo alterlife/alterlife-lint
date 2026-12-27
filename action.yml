@@ -57,7 +57,6 @@ runs:
         tar -xzf "${bin_dir}/${asset}" -C "${bin_dir}"
         rm -f "${bin_dir}/${asset}" "${bin_dir}/${asset}.sha256"
         chmod +x "${bin_dir}/alterlife-lint"
-        echo "${bin_dir}" >> "${GITHUB_PATH}"
 
     - name: Run alterlife-lint
       shell: bash
@@ -79,4 +78,4 @@ runs:
         if [[ -n "${INPUT_PROFILE}" ]]; then
           profile_args=(--profile "${INPUT_PROFILE}")
         fi
-        alterlife-lint lint ${profile_args[@]+"${profile_args[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} ${target_paths[@]+"${target_paths[@]}"}
+        "${RUNNER_TEMP}/alterlife-lint-bin/alterlife-lint" lint ${profile_args[@]+"${profile_args[@]}"} ${extra_flags[@]+"${extra_flags[@]}"} ${target_paths[@]+"${target_paths[@]}"}
