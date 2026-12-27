@@ -373,10 +373,10 @@ fn overrides_workspace_root_and_glob_base_with_lint_root_flag() {
     fs::create_dir_all(repo_dir.join("docs/ignored")).unwrap();
     fs::create_dir_all(&config_dir).unwrap();
 
-    fs::write(repo_dir.join("src/auth.rs"), "pub fn verify() {}\n").unwrap();
+    fs::write(repo_dir.join("src/auth.rs"), "pub fn verify_token() {}\n").unwrap();
     fs::write(
         repo_dir.join("docs/guide.md"),
-        "Ref: src/auth.rs:1\nBad: src/auth.rs:99\nSymbol: `verify`\nMarker\n",
+        "Ref: src/auth.rs:1\nBad: src/auth.rs:99\nSymbol: `verify_token`\nMarker\n",
     )
     .unwrap();
     fs::write(
@@ -425,7 +425,7 @@ pattern = \"Marker\"
     assert_eq!(list.len(), 2, "entries={list:?}");
     assert!(list.iter().all(|entry| entry["path"]
         .as_str()
-        .is_some_and(|path| path.ends_with("docs/guide.md"))));
+        .is_some_and(|path| std::path::Path::new(path).ends_with("docs/guide.md"))));
     assert!(list
         .iter()
         .any(|entry| { entry["rule"] == "markdown/valid-line-refs" && entry["line"] == 2 }));
