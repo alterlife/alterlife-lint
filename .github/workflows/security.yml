@@ -20,4 +20,5 @@ jobs:
           command: check
 
   workflow-lint:
-    uses: ./.github/workflows/workflow-lint.yml
+    # actionlint v1.7.12 does not yet support GitHub's $/... reusable workflow syntax.
+    uses: ./.github/workflows/workflow-lint.yml # zizmor: ignore[self-repository]
