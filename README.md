@@ -165,11 +165,11 @@ Prints JSON and exits `0` even when citations are missing (`exists: false`) or o
 `action.yml` downloads a release tarball for Linux/macOS (`x86_64` or `arm64`), verifies its SHA-256 checksum, and runs `alterlife-lint lint`.
 
 ```yaml
-- uses: alterlife/alterlife-lint@v0.1.0
+- uses: alterlife/alterlife-lint@v0.2.0
   with:
     paths: "src tests"        # space-separated, default "."
     profile: "strict"         # optional: strict or standard
-    version: "v0.1.0"         # release tag, default "latest"
+    version: "v0.2.0"         # release tag, default "latest"
     extra-args: "--config alterlife-lint.toml"
 ```
 

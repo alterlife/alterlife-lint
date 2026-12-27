@@ -14,7 +14,7 @@
       packages = forAllSystems (pkgs: rec {
         alterlife-lint = pkgs.rustPlatform.buildRustPackage {
           pname = "alterlife-lint";
-          version = "0.1.0";
+          version = "0.2.0";
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
         };
