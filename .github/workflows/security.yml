@@ -20,5 +20,5 @@ jobs:
           command: check
 
   workflow-lint:
-    # actionlint v1.7.12 does not yet support GitHub's $/... reusable workflow syntax.
+    # Keep ./.github/... so actionlint accepts the call; zizmor's self-repository rule requires $/... (rhysd/actionlint#711).
     uses: ./.github/workflows/workflow-lint.yml # zizmor: ignore[self-repository]
