@@ -263,7 +263,7 @@ Precedence order (later entries win):
 4. Explicit top-level `[rules]` entries
 5. User `[[config]]` blocks in file order
 
-Globs in `ignores`, `[[config]].files`, and `[[custom_rules]].files` match relative to the root config file directory with `*` and `?` not crossing `/`.
+Globs in `ignores`, `[[config]].files`, and `[[custom_rules]].files` match relative to `--root` when specified, or the root config file directory otherwise, with `*` and `?` not crossing `/`.
 
 ## How It Works
 
