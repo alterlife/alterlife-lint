@@ -323,6 +323,14 @@ impl<'a> ConfigLoader<'a> {
     fn apply_extends(&mut self, extends_list: &[String], current_file: &Path) -> io::Result<()> {
         let base_dir = current_file.parent().unwrap_or_else(|| Path::new("."));
         for entry in extends_list {
+            if entry == "preset:none" {
+                for rule_id in self.catalog.rule_ids() {
+                    self.config.rules.insert(rule_id.to_string(), Severity::Off);
+                    self.explicit_rules
+                        .insert(rule_id.to_string(), Severity::Off);
+                }
+                continue;
+            }
             let preset_profile = match entry.as_str() {
                 "preset:core" => Some(Profile::Standard),
                 "preset:strict" => Some(Profile::Strict),

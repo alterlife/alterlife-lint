@@ -31,6 +31,10 @@ impl RuleCatalog {
         self.by_id.contains_key(rule_id)
     }
 
+    pub fn rule_ids(&self) -> impl Iterator<Item = &str> {
+        self.by_id.keys().map(String::as_str)
+    }
+
     pub fn default_rules(&self, profile: Profile) -> HashMap<String, Severity> {
         self.by_id
             .iter()
