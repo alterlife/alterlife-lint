@@ -543,7 +543,7 @@ files = [\"**/*.md\"]
 rules = { \"markdown/valid-line-refs\" = \"error\" }
 
 [[custom_rules]]
-id = \"custom/no-todo-marker\"
+id = \"custom/bad-marker\"
 match = \"file\"
 severity = \"warn\"
 message = \"Marker found\"
@@ -578,7 +578,7 @@ pattern = \"Bad:\"
         .any(|entry| entry["rule"] == "markdown/valid-line-refs" && entry["severity"] == "error"));
     assert!(entries
         .iter()
-        .any(|entry| entry["rule"] == "custom/no-todo-marker" && entry["severity"] == "warn"));
+        .any(|entry| entry["rule"] == "custom/bad-marker" && entry["severity"] == "warn"));
 
     let _ = fs::remove_dir_all(&work_dir);
 }

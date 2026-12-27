@@ -324,9 +324,10 @@ impl<'a> ConfigLoader<'a> {
         let base_dir = current_file.parent().unwrap_or_else(|| Path::new("."));
         for entry in extends_list {
             if entry == "preset:none" {
-                for (rule_id, _) in self.catalog.default_rules(Profile::Strict) {
-                    self.config.rules.insert(rule_id.clone(), Severity::Off);
-                    self.explicit_rules.insert(rule_id, Severity::Off);
+                for rule_id in self.catalog.rule_ids() {
+                    self.config.rules.insert(rule_id.to_string(), Severity::Off);
+                    self.explicit_rules
+                        .insert(rule_id.to_string(), Severity::Off);
                 }
                 continue;
             }
