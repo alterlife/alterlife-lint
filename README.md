@@ -64,9 +64,12 @@ Checks source files, Markdown documents, and configured text files against built
 ```sh
 alterlife-lint lint .
 alterlife-lint lint --profile standard .
+alterlife-lint lint --root . --config rules/doc-standards.toml .
 alterlife-lint lint --config path/to/alterlife-lint.toml src/
 alterlife-lint lint --format json .
 ```
+
+Pass `--root <dir>` when `--config` lives outside the target repository root (for example under `rules/` or another directory) so `ignores`, `[[config]].files`, `[[custom_rules]].files`, `markdown/valid-line-refs`, and `graph/*` all resolve against `<dir>`.
 
 ```text
 src/router.ts:18:1: [complexity/max-cyclomatic] Cyclomatic complexity is 11 (max 10) (error)

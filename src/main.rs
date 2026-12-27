@@ -89,6 +89,8 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = LintFormat::Text)]
         format: LintFormat,
         #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long, value_enum)]
         profile: Option<CliProfile>,
@@ -109,11 +111,13 @@ fn main() -> ExitCode {
         Commands::CheckCitations { root, paths } => run_check_citations_command(&root, &paths),
         Commands::Lint {
             format,
+            root,
             config: config_path,
             profile,
             paths,
         } => run_lint_command(
             format,
+            root.as_deref(),
             config_path.as_deref(),
             profile.map(Profile::from),
             &paths,
@@ -175,11 +179,12 @@ fn run_check_citations_command(root: &Path, paths: &[PathBuf]) -> ExitCode {
 
 fn run_lint_command(
     format: LintFormat,
+    root: Option<&Path>,
     config_path: Option<&Path>,
     profile: Option<Profile>,
     paths: &[PathBuf],
 ) -> ExitCode {
-    match execute_lint(paths, config_path, profile) {
+    match execute_lint(paths, root, config_path, profile) {
         Ok(report) => print_lint_report(format, &report),
         Err(error) => {
             eprintln!("Error running lint: {error}");
@@ -246,12 +251,16 @@ impl WorkspaceIndex for LazyWorkspaceIndex {
 
 fn execute_lint(
     paths: &[PathBuf],
+    root: Option<&Path>,
     config_path: Option<&Path>,
     profile: Option<Profile>,
 ) -> io::Result<LintReport> {
     let builtin_rules = rules::builtin_rules();
     let catalog = RuleCatalog::from_rules(&builtin_rules);
-    let (config, custom_configs) = LintConfig::load(config_path, profile, paths, &catalog)?;
+    let (mut config, custom_configs) = LintConfig::load(config_path, profile, paths, &catalog)?;
+    if let Some(root_path) = root {
+        config.base_dir = Some(canonicalize_root(root_path)?);
+    }
     let custom_specs = custom_configs
         .into_iter()
         .map(to_custom_rule_spec)

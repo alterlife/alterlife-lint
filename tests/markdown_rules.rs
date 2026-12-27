@@ -362,3 +362,66 @@ fn resolves_doc_relative_line_refs_when_cwd_differs_from_workspace_root() {
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn overrides_workspace_root_and_glob_base_with_lint_root_flag() {
+    let repo_dir = std::env::temp_dir().join("alterlife-lint-test-lint-root-repo");
+    let config_dir = std::env::temp_dir().join("alterlife-lint-test-lint-root-config");
+    let _ = fs::remove_dir_all(&repo_dir);
+    let _ = fs::remove_dir_all(&config_dir);
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    fs::create_dir_all(repo_dir.join("docs")).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+
+    fs::write(repo_dir.join("src/auth.rs"), "pub fn verify() {}\n").unwrap();
+    fs::write(
+        repo_dir.join("docs/guide.md"),
+        "Ref: src/auth.rs:1\nSymbol: `verify`\n",
+    )
+    .unwrap();
+    let config_path = config_dir.join("doc-rules.toml");
+    fs::write(
+        &config_path,
+        "\
+[[config]]
+files = [\"docs/**/*.md\"]
+rules = { \"markdown/valid-line-refs\" = \"error\", \"graph/unresolved-refs\" = \"error\" }
+",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args(["lint", "--format", "json", "--root"])
+        .arg(&repo_dir)
+        .arg("--config")
+        .arg(&config_path)
+        .arg(&repo_dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let missing_root = Command::new(bin_path())
+        .args(["lint", "--root"])
+        .arg(repo_dir.join("missing"))
+        .arg(&repo_dir)
+        .output()
+        .unwrap();
+    assert_eq!(missing_root.status.code(), Some(2));
+
+    let file_root = Command::new(bin_path())
+        .args(["lint", "--root"])
+        .arg(&config_path)
+        .arg(&repo_dir)
+        .output()
+        .unwrap();
+    assert_eq!(file_root.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&repo_dir);
+    let _ = fs::remove_dir_all(&config_dir);
+}
