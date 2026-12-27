@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
@@ -75,12 +75,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+          if view_error="$(gh release view "${GITHUB_REF_NAME}" 2>&1 >/dev/null)"; then
             gh release upload "${GITHUB_REF_NAME}" --clobber dist/*
-          else
+          elif [[ "${view_error}" == *"release not found"* ]]; then
             release_args=(--generate-notes)
             if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
               release_args+=(--prerelease)
             fi
             gh release create "${GITHUB_REF_NAME}" "${release_args[@]}" dist/*
+          else
+            echo "${view_error}" >&2
+            exit 1
           fi
