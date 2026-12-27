@@ -1,0 +1,87 @@
+name: Dependabot Auto-Merge
+
+on:
+  # No checkout runs here; only Dependabot minor/patch version-update groups
+  # whose exact HEAD SHA passed every check-run are merged via --match-head-commit.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  automerge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Auto-merge grouped minor/patch Dependabot PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          pr_json="$(
+            gh pr list \
+              --repo "$REPO" \
+              --state open \
+              --limit 100 \
+              --json number,headRefOid,headRefName,baseRefName,isDraft,state,author,labels
+          )"
+
+          matching_pr="$(
+            jq -c --arg sha "$HEAD_SHA" '
+              [ .[]
+                | select(
+                    .headRefOid == $sha
+                    and .state == "OPEN"
+                    and (.isDraft | not)
+                    and .baseRefName == "main"
+                    and .author.login == "app/dependabot"
+                    and (.headRefName | test("^dependabot/[^/]+/[a-z]+-minor-patch-[0-9a-f]+$"))
+                    and ([.labels[].name | ascii_downcase | contains("security")] | any | not)
+                  )
+              ]
+              | if length == 1 then .[0] else empty end
+            ' <<< "$pr_json"
+          )"
+
+          if [[ -z "$matching_pr" ]]; then
+            echo "No eligible grouped minor/patch Dependabot PR for ${HEAD_SHA}; skipping."
+            exit 0
+          fi
+
+          pr_number="$(jq -r '.number' <<< "$matching_pr")"
+          checks_json="$(
+            gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" --jq '.check_runs[]' \
+              | jq -s '.'
+          )"
+
+          checks_ok="$(
+            jq -r '
+              (length > 0) and all(
+                .[];
+                .status == "completed" and (.conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped")
+              )
+            ' <<< "$checks_json"
+          )"
+
+          if [[ "$checks_ok" != "true" ]]; then
+            echo "Not all check-runs passed for PR #${pr_number} (${HEAD_SHA}); skipping."
+            exit 0
+          fi
+
+          gh pr merge "$pr_number" \
+            --repo "$REPO" \
+            --squash \
+            --delete-branch \
+            --match-head-commit "$HEAD_SHA"
