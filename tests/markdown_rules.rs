@@ -362,3 +362,102 @@ fn resolves_doc_relative_line_refs_when_cwd_differs_from_workspace_root() {
 
     let _ = fs::remove_dir_all(&work_dir);
 }
+
+#[test]
+fn overrides_workspace_root_and_glob_base_with_lint_root_flag() {
+    let repo_dir = std::env::temp_dir().join("alterlife-lint-test-lint-root-repo");
+    let config_dir = std::env::temp_dir().join("alterlife-lint-test-lint-root-config");
+    let _ = fs::remove_dir_all(&repo_dir);
+    let _ = fs::remove_dir_all(&config_dir);
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    fs::create_dir_all(repo_dir.join("docs/ignored")).unwrap();
+    fs::create_dir_all(&config_dir).unwrap();
+
+    fs::write(repo_dir.join("src/auth.rs"), "pub fn verify_token() {}\n").unwrap();
+    fs::write(
+        repo_dir.join("docs/guide.md"),
+        "Ref: src/auth.rs:1\nBad: src/auth.rs:99\nSymbol: `verify_token`\nMarker\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("docs/ignored/skip.md"),
+        "Bad: src/auth.rs:99\nMarker\n",
+    )
+    .unwrap();
+    let config_path = config_dir.join("doc-rules.toml");
+    fs::write(
+        &config_path,
+        "\
+ignores = [\"docs/ignored/**\"]
+
+[[config]]
+files = [\"docs/**/*.md\"]
+rules = { \"markdown/valid-line-refs\" = \"error\", \"graph/unresolved-refs\" = \"error\" }
+
+[[custom_rules]]
+id = \"custom/marker\"
+match = \"file\"
+severity = \"warn\"
+message = \"Marker found\"
+files = [\"docs/**/*.md\"]
+pattern = \"Marker\"
+",
+    )
+    .unwrap();
+
+    let output = Command::new(bin_path())
+        .args(["lint", "--format", "json", "--root"])
+        .arg(&repo_dir)
+        .arg("--config")
+        .arg(&config_path)
+        .arg(&repo_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout={stdout} stderr={stderr}"
+    );
+    let entries: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let list = entries.as_array().unwrap();
+    assert_eq!(list.len(), 2, "entries={list:?}");
+    assert!(list.iter().all(|entry| entry["path"]
+        .as_str()
+        .is_some_and(|path| std::path::Path::new(path).ends_with("docs/guide.md"))));
+    assert!(list
+        .iter()
+        .any(|entry| { entry["rule"] == "markdown/valid-line-refs" && entry["line"] == 2 }));
+    assert!(list.iter().any(|entry| entry["rule"] == "custom/marker"));
+
+    let _ = fs::remove_dir_all(&repo_dir);
+    let _ = fs::remove_dir_all(&config_dir);
+}
+
+#[test]
+fn exits_two_for_missing_or_non_directory_lint_root() {
+    let repo_dir = std::env::temp_dir().join("alterlife-lint-test-lint-root-invalid");
+    let _ = fs::remove_dir_all(&repo_dir);
+    fs::create_dir_all(&repo_dir).unwrap();
+    let file_path = repo_dir.join("file.toml");
+    fs::write(&file_path, "").unwrap();
+
+    let missing_root = Command::new(bin_path())
+        .args(["lint", "--root"])
+        .arg(repo_dir.join("missing"))
+        .arg(&repo_dir)
+        .output()
+        .unwrap();
+    assert_eq!(missing_root.status.code(), Some(2));
+
+    let file_root = Command::new(bin_path())
+        .args(["lint", "--root"])
+        .arg(&file_path)
+        .arg(&repo_dir)
+        .output()
+        .unwrap();
+    assert_eq!(file_root.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&repo_dir);
+}
