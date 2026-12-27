@@ -78,7 +78,7 @@ jobs:
                 any(.[]; .name == $name and .status == "completed" and .conclusion == "success");
               (length > 0)
               and passed("verify")
-              and passed("workflow-lint")
+              and passed("workflow-lint / workflow-lint")
               and all(
                 .[];
                 .status == "completed" and (.conclusion == "success" or .conclusion == "neutral" or .conclusion == "skipped")
