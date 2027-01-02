@@ -237,14 +237,13 @@ fn visit_rust_impl<'a>(
     }
     let impl_label =
         build_impl_container_label(scope.prefix, target_type.as_deref(), trait_name.as_deref());
-    let broadens_in_private_mod = !state.in_tests && scope.in_private_mod;
-    let members_kind = extract_rust_impl_members(
-        body,
-        &impl_label,
-        &extra_callers,
-        broadens_in_private_mod,
-        state,
-    );
+    let impl_context = ImplMemberContext {
+        impl_label: &impl_label,
+        extra_callers: &extra_callers,
+        broadens_in_private_mod: !state.in_tests && scope.in_private_mod,
+        is_inherent: trait_node.is_none(),
+    };
+    let members_kind = extract_rust_impl_members(body, &impl_context, state);
     if !state.in_tests {
         let is_fail_closed =
             members_kind == ImplMembersKind::HasNonFunctionMembers || target_type.is_none();
@@ -295,11 +294,16 @@ enum ImplMembersKind {
     HasNonFunctionMembers,
 }
 
+struct ImplMemberContext<'a> {
+    impl_label: &'a str,
+    extra_callers: &'a [String],
+    broadens_in_private_mod: bool,
+    is_inherent: bool,
+}
+
 fn extract_rust_impl_members<'a>(
     body: Node<'a>,
-    impl_label: &str,
-    extra_callers: &[String],
-    broadens_to_module_callers: bool,
+    impl_context: &ImplMemberContext<'_>,
     state: &mut ExtractState<'a>,
 ) -> ImplMembersKind {
     let mut pending_attrs: Vec<Node<'a>> = Vec::new();
@@ -317,18 +321,21 @@ fn extract_rust_impl_members<'a>(
         nodes.push(child);
         if child.kind() == "function_item" {
             if let Some(name) = field_text(child, "name", state.bytes) {
+                let broadens = !state.in_tests
+                    && (impl_context.broadens_in_private_mod
+                        || (impl_context.is_inherent && !has_visibility_modifier(child)));
                 state.out.symbols.push(ExtractedSymbol {
                     key: SymbolKey {
-                        container: Some(impl_label.to_string()),
+                        container: Some(impl_context.impl_label.to_string()),
                         name: name.to_string(),
                         kind: "function".to_string(),
                         in_tests: state.in_tests,
                     },
                     line: child.start_position().row + 1 + state.line_offset,
                     nodes,
-                    extra_caller_symbols: extra_callers.to_vec(),
+                    extra_caller_symbols: impl_context.extra_callers.to_vec(),
                     declaration_tag: None,
-                    broadens_to_module_callers,
+                    broadens_to_module_callers: broadens,
                 });
                 continue;
             }

@@ -290,6 +290,10 @@ fn rejects_unsafe_rust_renames() {
             "pub fn attr_rename() -> usize {\n    let allow = 1;\n    #[allow(unused)]\n    let kept = allow;\n    kept\n}\n",
             "pub fn attr_rename() -> usize {\n    let cfg = 1;\n    #[cfg(unused)]\n    let kept = cfg;\n    kept\n}\n",
         ),
+        (
+            "pub fn format_shadow() -> String {\n    let count = 1;\n    let _ = count;\n    format!(\"{summed}\")\n}\n",
+            "pub fn format_shadow() -> String {\n    let summed = 1;\n    let _ = summed;\n    format!(\"{summed}\")\n}\n",
+        ),
     ];
     for (before, after) in cases {
         assert!(!is_rename(ParserKind::Rust, before, after), "{before}");

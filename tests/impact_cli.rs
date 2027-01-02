@@ -908,3 +908,95 @@ fn broadens_callers_when_private_rust_or_unexported_ts_declarations_change() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn broadens_callers_when_private_rust_inherent_impl_method_changes() {
+    let repo = init_git_repo("priv-rust-impl-method");
+    write_repo_file(
+        &repo,
+        "Cargo.toml",
+        b"[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    );
+    write_repo_file(&repo, "src/lib.rs", b"pub mod engine;\npub mod caller;\n");
+    write_repo_file(
+        &repo,
+        "src/engine.rs",
+        b"pub struct Runner;\nimpl Runner {\n    fn inner_step(&self) -> usize { 1 }\n}\npub fn execute() -> usize { Runner.inner_step() }\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/caller.rs",
+        b"use crate::engine::execute;\npub fn run() -> usize { execute() }\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "src/engine.rs",
+        b"pub struct Runner;\nimpl Runner {\n    fn inner_step(&self) -> usize { 2 }\n}\npub fn execute() -> usize { Runner.inner_step() }\n",
+    );
+    let head = commit_all(&repo, "edit private inherent method");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/caller.rs"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_modified_file"
+    }));
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn preserves_callers_for_dual_and_shorthand_ts_default_exports() {
+    let repo = init_git_repo("dual-and-shorthand-default");
+    write_repo_file(
+        &repo,
+        "src/dual.ts",
+        b"export default function Widget() { return 1; }\nexport { Widget };\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/use_dual.ts",
+        b"import CustomWidget from './dual';\nexport const view = CustomWidget();\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/shorthand.ts",
+        b"export function verifyToken() { return true; }\nexport default { verifyToken };\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/use_shorthand.ts",
+        b"import authApi from './shorthand';\nexport const ready = authApi.verifyToken();\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "src/dual.ts",
+        b"export default function Widget() { return 2; }\nexport { Widget };\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/shorthand.ts",
+        b"export function verifyToken() { return false; }\nexport default { verifyToken };\n",
+    );
+    let head = commit_all(&repo, "edit default-exported declarations");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/use_dual.ts"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_modified_file"
+    }));
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/use_shorthand.ts"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_modified_file"
+    }));
+
+    let _ = fs::remove_dir_all(&repo);
+}

@@ -298,7 +298,7 @@ fn collect_export_default_identifiers(
 ) {
     let mut stack = vec![export_node];
     while let Some(node) = stack.pop() {
-        if node.kind() == "identifier" {
+        if matches!(node.kind(), "identifier" | "shorthand_property_identifier") {
             if let Ok(name) = node.utf8_text(bytes) {
                 default_exports.insert(name.to_string());
             }
@@ -343,7 +343,9 @@ fn apply_standalone_export_metadata(
     for symbol in symbols {
         if meta.default_exports.contains(&symbol.key.name) {
             symbol.broadens_to_module_callers = true;
-        } else if meta.named_exports.contains(&symbol.key.name) {
+        } else if meta.named_exports.contains(&symbol.key.name)
+            && symbol.declaration_tag != Some("export_default")
+        {
             symbol.broadens_to_module_callers = false;
         }
         if let Some(aliases) = meta.export_aliases.get(&symbol.key.name) {
@@ -371,7 +373,8 @@ fn extract_script_declaration<'a>(
 ) -> Option<()> {
     if let Some(kind_label) = script_decl_kind(declaration.kind()) {
         let name = field_text(declaration, "name", state.bytes)?;
-        let broadens = !exported || has_default_keyword(wrapper);
+        let is_inline_default = exported && has_default_keyword(wrapper);
+        let broadens = !exported || is_inline_default;
         state.out.symbols.push(ExtractedSymbol {
             key: SymbolKey {
                 container: None,
@@ -382,7 +385,7 @@ fn extract_script_declaration<'a>(
             line: declaration.start_position().row + 1 + state.line_offset,
             nodes: vec![wrapper],
             extra_caller_symbols: Vec::new(),
-            declaration_tag: None,
+            declaration_tag: is_inline_default.then_some("export_default"),
             broadens_to_module_callers: broadens,
         });
         return Some(());

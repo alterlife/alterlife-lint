@@ -262,6 +262,7 @@ fn is_valid_body_rename<'a>(
             tracker.has_valid_scope_for(before_name)
                 && !tracker.forbidden_names.contains(before_name)
                 && !tracker.macro_names.contains(before_name)
+                && !tracker.macro_names.contains(after_name)
                 && !file_idents.contains(after_name)
         })
 }
