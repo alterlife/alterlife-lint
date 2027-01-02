@@ -810,3 +810,101 @@ fn keeps_markup_namespace_caller_referencing_changed_symbol_in_template() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn matches_callers_importing_rust_pub_use_aliases() {
+    let repo = init_git_repo("rust-pub-use-alias");
+    write_repo_file(
+        &repo,
+        "Cargo.toml",
+        b"[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    );
+    write_repo_file(&repo, "src/lib.rs", b"pub mod auth;\npub mod caller;\n");
+    write_repo_file(
+        &repo,
+        "src/auth.rs",
+        b"pub fn verify() -> bool { true }\npub use self::verify as check_token;\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/caller.rs",
+        b"use crate::auth::check_token;\npub fn run() -> bool { check_token() }\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "src/auth.rs",
+        b"pub fn verify() -> bool { false }\npub use self::verify as check_token;\n",
+    );
+    let head = commit_all(&repo, "update aliased pub fn");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/caller.rs"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_changed_symbol"
+    }));
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn broadens_callers_when_private_rust_or_unexported_ts_declarations_change() {
+    let repo = init_git_repo("private-decls");
+    write_repo_file(
+        &repo,
+        "Cargo.toml",
+        b"[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    );
+    write_repo_file(&repo, "src/lib.rs", b"pub mod auth;\npub mod caller;\n");
+    write_repo_file(
+        &repo,
+        "src/auth.rs",
+        b"const SECRET_LEN: usize = 4;\npub fn verify() -> bool { SECRET_LEN == 4 }\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/caller.rs",
+        b"use crate::auth::verify;\npub fn run() -> bool { verify() }\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/limits.ts",
+        b"const LIMIT = 10;\nexport function getLimit() { return LIMIT; }\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/use_limits.ts",
+        b"import { getLimit } from './limits';\nexport const current = getLimit();\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "src/auth.rs",
+        b"const SECRET_LEN: usize = 8;\npub fn verify() -> bool { SECRET_LEN == 4 }\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/limits.ts",
+        b"const LIMIT = 20;\nexport function getLimit() { return LIMIT; }\n",
+    );
+    let head = commit_all(&repo, "update private rust const and unexported ts const");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/caller.rs"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_modified_file"
+    }));
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/use_limits.ts"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_modified_file"
+    }));
+
+    let _ = fs::remove_dir_all(&repo);
+}

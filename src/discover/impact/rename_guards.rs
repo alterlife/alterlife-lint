@@ -154,6 +154,9 @@ fn is_script_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
         | "jsx_closing_element"
         | "jsx_self_closing_element"
         | "jsx_attribute"
+        | "jsx_namespace_name"
+        | "nested_type_identifier"
+        | "nested_identifier"
         | "labeled_statement" => true,
         "arrow_function" => is_field(parent, "parameter", node),
         "function_expression" | "generator_function" => is_field(parent, "name", node),

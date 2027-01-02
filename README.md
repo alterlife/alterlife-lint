@@ -166,7 +166,7 @@ Prints JSON and exits `0` even when citations are missing (`exists: false`) or o
 
 ### `impact`
 
-Compares a git base commit against a target commit (`--head`, default `HEAD`) or the working tree (`--uncommitted`), classifies each modified file via Tree-sitter AST comparison and fail-closed local-variable rename equivalence, tags entries with test classification (including Rust inline `#[cfg(test)]` modules and `alterlife-lint.toml` `test_scope` overrides), and resolves off-diff callers through `ReferenceGraph`.
+Compares a git base commit against a target commit (`--head`, default `HEAD`) or the working tree (`--uncommitted`), classifies each modified file via Tree-sitter AST comparison and fail-closed local-variable rename equivalence, tags entries with test classification (including Rust inline `#[cfg(test)]` modules and `alterlife-lint.toml` `test_scope` overrides), and resolves off-diff callers through `ReferenceGraph` against the checked-out workspace under `--root`.
 
 ```sh
 alterlife-lint impact --root . --base HEAD~1

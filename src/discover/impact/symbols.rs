@@ -6,7 +6,7 @@ use crate::parsers::symbol_sink::{field_text, node_text};
 use crate::parsers::{lint_language_for, LintLanguage, ParserKind, SourceUnit};
 
 use super::ast_compare::{is_node_slice_equal_modulo_comments, non_comment_children};
-use super::rust_symbols::{append_changed_rust_test_mods, extract_rust_container, TestModSlice};
+use super::rust_symbols::{append_changed_rust_test_mods, TestModSlice};
 use super::ChangedSymbol;
 
 pub struct UnitSymbolDiff {
@@ -34,7 +34,7 @@ pub(super) struct ExtractedSymbol<'a> {
     pub nodes: Vec<Node<'a>>,
     pub extra_caller_symbols: Vec<String>,
     pub declaration_tag: Option<&'static str>,
-    pub is_default_export: bool,
+    pub broadens_to_module_callers: bool,
 }
 
 pub(super) struct UnitExtraction<'a> {
@@ -89,14 +89,14 @@ pub fn diff_unit_symbols(
         &after_extracted.module_items,
         after_bytes,
     );
-    let (mut changed_symbols, extra_caller_symbols, default_export_changed) = compare_symbol_maps(
+    let (mut changed_symbols, extra_caller_symbols, broadens_callers) = compare_symbol_maps(
         relative_path,
         &before_extracted.symbols,
         before_bytes,
         &after_extracted.symbols,
         after_bytes,
     );
-    let module_level_changed = module_level_changed || default_export_changed;
+    let module_level_changed = module_level_changed || broadens_callers;
     if !changed_symbols.iter().any(|symbol| symbol.in_tests) {
         let before_mods = TestModSlice {
             mods: &before_extracted.rust_test_mods,
@@ -135,7 +135,7 @@ fn compare_symbol_maps(
     }
     let mut changed_symbols = Vec::new();
     let mut extra_caller_symbols = HashSet::new();
-    let mut default_export_changed = false;
+    let mut broadens_callers = false;
     for key in all_keys.into_keys() {
         let before_group = before_map.get(&key).map(Vec::as_slice).unwrap_or(&[]);
         let after_group = after_map.get(&key).map(Vec::as_slice).unwrap_or(&[]);
@@ -155,16 +155,12 @@ fn compare_symbol_maps(
         });
         for entry in before_group.iter().chain(after_group.iter()) {
             extra_caller_symbols.extend(entry.extra_caller_symbols.iter().cloned());
-            if entry.is_default_export {
-                default_export_changed = true;
+            if entry.broadens_to_module_callers {
+                broadens_callers = true;
             }
         }
     }
-    (
-        changed_symbols,
-        extra_caller_symbols,
-        default_export_changed,
-    )
+    (changed_symbols, extra_caller_symbols, broadens_callers)
 }
 
 fn group_symbols<'a>(
@@ -213,7 +209,7 @@ fn extract_unit<'a>(parsed: &'a ParsedUnitRef<'a>, file_in_tests: bool) -> UnitE
         ParserKind::TypeScript | ParserKind::Tsx | ParserKind::JavaScript => {
             extract_script_unit(root, &mut state);
         }
-        ParserKind::Rust => extract_rust_container(root, None, &mut state),
+        ParserKind::Rust => super::rust_symbols::extract_rust_unit(root, &mut state),
     }
     state.out
 }
@@ -248,7 +244,7 @@ fn extract_python_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
                 nodes: vec![child],
                 extra_caller_symbols: Vec::new(),
                 declaration_tag: None,
-                is_default_export: false,
+                broadens_to_module_callers: false,
             });
         } else {
             state.out.module_items.push(child);
@@ -257,33 +253,33 @@ fn extract_python_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
 }
 
 fn extract_script_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
-    let mut default_exports = HashSet::new();
-    let mut export_aliases: HashMap<String, Vec<String>> = HashMap::new();
+    let mut export_meta = ScriptExportMetadata::default();
     for child in non_comment_children(root) {
         if extract_script_item(child, state).is_none() {
-            collect_standalone_export_metadata(
-                child,
-                state.bytes,
-                &mut default_exports,
-                &mut export_aliases,
-            );
+            collect_standalone_export_metadata(child, state.bytes, &mut export_meta);
             state.out.module_items.push(child);
         }
     }
-    apply_standalone_export_metadata(&mut state.out.symbols, &default_exports, &export_aliases);
+    apply_standalone_export_metadata(&mut state.out.symbols, &export_meta);
+}
+
+#[derive(Default)]
+struct ScriptExportMetadata {
+    default_exports: HashSet<String>,
+    named_exports: HashSet<String>,
+    export_aliases: HashMap<String, Vec<String>>,
 }
 
 fn collect_standalone_export_metadata(
     node: Node<'_>,
     bytes: &[u8],
-    default_exports: &mut HashSet<String>,
-    export_aliases: &mut HashMap<String, Vec<String>>,
+    meta: &mut ScriptExportMetadata,
 ) {
     if node.kind() != "export_statement" || node.child_by_field_name("source").is_some() {
         return;
     }
     if has_default_keyword(node) {
-        collect_export_default_identifiers(node, bytes, default_exports);
+        collect_export_default_identifiers(node, bytes, &mut meta.default_exports);
         return;
     }
     let mut cursor = node.walk();
@@ -291,7 +287,7 @@ fn collect_standalone_export_metadata(
         .children(&mut cursor)
         .find(|child| child.kind() == "export_clause");
     if let Some(export_clause) = clause {
-        collect_export_clause_aliases(export_clause, bytes, default_exports, export_aliases);
+        collect_export_clause_aliases(export_clause, bytes, meta);
     }
 }
 
@@ -315,8 +311,7 @@ fn collect_export_default_identifiers(
 fn collect_export_clause_aliases(
     export_clause: Node<'_>,
     bytes: &[u8],
-    default_exports: &mut HashSet<String>,
-    export_aliases: &mut HashMap<String, Vec<String>>,
+    meta: &mut ScriptExportMetadata,
 ) {
     let mut cursor = export_clause.walk();
     for specifier in export_clause.named_children(&mut cursor) {
@@ -326,13 +321,14 @@ fn collect_export_clause_aliases(
         let Some(local_name) = field_text(specifier, "name", bytes) else {
             continue;
         };
+        meta.named_exports.insert(local_name.to_string());
         let Some(alias_name) = field_text(specifier, "alias", bytes) else {
             continue;
         };
         if alias_name == "default" {
-            default_exports.insert(local_name.to_string());
+            meta.default_exports.insert(local_name.to_string());
         } else {
-            export_aliases
+            meta.export_aliases
                 .entry(local_name.to_string())
                 .or_default()
                 .push(alias_name.to_string());
@@ -342,14 +338,15 @@ fn collect_export_clause_aliases(
 
 fn apply_standalone_export_metadata(
     symbols: &mut [ExtractedSymbol<'_>],
-    default_exports: &HashSet<String>,
-    export_aliases: &HashMap<String, Vec<String>>,
+    meta: &ScriptExportMetadata,
 ) {
     for symbol in symbols {
-        if default_exports.contains(&symbol.key.name) {
-            symbol.is_default_export = true;
+        if meta.default_exports.contains(&symbol.key.name) {
+            symbol.broadens_to_module_callers = true;
+        } else if meta.named_exports.contains(&symbol.key.name) {
+            symbol.broadens_to_module_callers = false;
         }
-        if let Some(aliases) = export_aliases.get(&symbol.key.name) {
+        if let Some(aliases) = meta.export_aliases.get(&symbol.key.name) {
             symbol.extra_caller_symbols.extend(aliases.iter().cloned());
         }
     }
@@ -374,7 +371,7 @@ fn extract_script_declaration<'a>(
 ) -> Option<()> {
     if let Some(kind_label) = script_decl_kind(declaration.kind()) {
         let name = field_text(declaration, "name", state.bytes)?;
-        let is_default_export = exported && has_default_keyword(wrapper);
+        let broadens = !exported || has_default_keyword(wrapper);
         state.out.symbols.push(ExtractedSymbol {
             key: SymbolKey {
                 container: None,
@@ -386,7 +383,7 @@ fn extract_script_declaration<'a>(
             nodes: vec![wrapper],
             extra_caller_symbols: Vec::new(),
             declaration_tag: None,
-            is_default_export,
+            broadens_to_module_callers: broadens,
         });
         return Some(());
     }
@@ -449,7 +446,7 @@ fn extract_script_variables<'a>(
             nodes: vec![declarator],
             extra_caller_symbols: Vec::new(),
             declaration_tag: Some(keyword_tag),
-            is_default_export: false,
+            broadens_to_module_callers: !exported,
         });
     }
     Some(())

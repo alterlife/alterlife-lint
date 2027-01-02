@@ -182,6 +182,10 @@ fn rejects_unsafe_script_renames() {
             "export function genVarShadow() {\n  const iter = function* () { var Error = 1; yield Error; };\n  if (!iter) throw new Error('missing');\n}\n",
             "export function genVarShadow() {\n  const iter = function* () { var Code = 1; yield Code; };\n  if (!iter) throw new Code('missing');\n}\n",
         ),
+        (
+            "export function formatDate(opts: Intl.DateTimeFormatOptions) {\n  const Intl = 1;\n  const copy: Intl.DateTimeFormatOptions = opts;\n  return [Intl, copy];\n}\n",
+            "export function formatDate(opts: Intl.DateTimeFormatOptions) {\n  const Locale = 1;\n  const copy: Locale.DateTimeFormatOptions = opts;\n  return [Locale, copy];\n}\n",
+        ),
     ];
     for (before, after) in ts_cases {
         assert!(

@@ -35,11 +35,11 @@ pub fn resolve_off_diff_callers(
     if targets.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let graph = ReferenceGraph::build(canonical_root, &config.excludes)?;
     let lookup_sets = build_lookup_sets(targets);
     if lookup_sets.target_paths.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+    let graph = ReferenceGraph::build(canonical_root, &config.excludes)?;
     let raw_hits = graph.find_importers_for_relative_paths(&lookup_sets.target_paths);
     let mut cache: HashMap<PathBuf, CallerCacheEntry> = HashMap::new();
     let mut kept_hits = Vec::new();

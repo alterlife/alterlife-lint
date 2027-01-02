@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tree_sitter::Node;
 
@@ -8,10 +8,26 @@ use super::ast_compare::{is_node_slice_equal_modulo_comments, non_comment_childr
 use super::symbols::{ExtractState, ExtractedSymbol, RustTestMod, SymbolKey};
 use super::ChangedSymbol;
 
-pub fn extract_rust_container<'a>(
+pub fn extract_rust_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
+    let mut pub_use_aliases: HashMap<String, Vec<String>> = HashMap::new();
+    let scope = RustScope {
+        prefix: None,
+        in_private_mod: false,
+    };
+    extract_rust_container(root, &scope, state, &mut pub_use_aliases);
+    apply_rust_pub_use_aliases(&mut state.out.symbols, &pub_use_aliases);
+}
+
+struct RustScope<'a> {
+    prefix: Option<&'a str>,
+    in_private_mod: bool,
+}
+
+fn extract_rust_container<'a>(
     container: Node<'a>,
-    scope_prefix: Option<&str>,
+    scope: &RustScope<'_>,
     state: &mut ExtractState<'a>,
+    pub_use_aliases: &mut HashMap<String, Vec<String>>,
 ) {
     let mut pending_attrs: Vec<Node<'a>> = Vec::new();
     for child in non_comment_children(container) {
@@ -25,7 +41,7 @@ pub fn extract_rust_container<'a>(
         }
         let mut item_nodes = std::mem::take(&mut pending_attrs);
         item_nodes.push(child);
-        visit_rust_item(child, item_nodes, scope_prefix, state);
+        visit_rust_item(child, item_nodes, scope, state, pub_use_aliases);
     }
     if !state.in_tests {
         state.out.module_items.extend(pending_attrs);
@@ -100,56 +116,76 @@ fn group_test_mods<'a>(mods: &'a [RustTestMod<'a>]) -> BTreeMap<String, Vec<&'a 
 fn visit_rust_item<'a>(
     node: Node<'a>,
     item_nodes: Vec<Node<'a>>,
-    scope_prefix: Option<&str>,
+    scope: &RustScope<'_>,
     state: &mut ExtractState<'a>,
+    pub_use_aliases: &mut HashMap<String, Vec<String>>,
 ) {
     if node.kind() == "mod_item" {
-        visit_rust_mod(node, item_nodes, scope_prefix, state);
+        visit_rust_mod(node, item_nodes, scope, state, pub_use_aliases);
         return;
     }
     if node.kind() == "impl_item" {
-        visit_rust_impl(node, item_nodes, scope_prefix, state);
+        visit_rust_impl(node, item_nodes, scope, state);
         return;
     }
-    if let Some(kind_label) = rust_symbol_kind(node.kind()) {
-        if let Some(name) = field_text(node, "name", state.bytes) {
-            let extra_caller_symbols = if state.in_tests {
-                Vec::new()
-            } else {
-                inline_mod_segments(scope_prefix)
-            };
-            state.out.symbols.push(ExtractedSymbol {
-                key: SymbolKey {
-                    container: scope_prefix.map(str::to_string),
-                    name: name.to_string(),
-                    kind: kind_label.to_string(),
-                    in_tests: state.in_tests,
-                },
-                line: node.start_position().row + 1 + state.line_offset,
-                nodes: item_nodes,
-                extra_caller_symbols,
-                declaration_tag: None,
-                is_default_export: false,
-            });
-            return;
-        }
+    if node.kind() == "use_declaration" && !state.in_tests && has_visibility_modifier(node) {
+        collect_pub_use_aliases(node, state.bytes, pub_use_aliases);
+    }
+    if push_rust_named_symbol(node, &item_nodes, scope, state).is_some() {
+        return;
     }
     if !state.in_tests {
         state.out.module_items.extend(item_nodes);
     }
 }
 
+fn push_rust_named_symbol<'a>(
+    node: Node<'a>,
+    item_nodes: &[Node<'a>],
+    scope: &RustScope<'_>,
+    state: &mut ExtractState<'a>,
+) -> Option<()> {
+    let kind_label = rust_symbol_kind(node.kind())?;
+    let name = field_text(node, "name", state.bytes)?;
+    let is_private_prod =
+        !state.in_tests && (scope.in_private_mod || !has_visibility_modifier(node));
+    let extra_caller_symbols = if state.in_tests {
+        Vec::new()
+    } else {
+        inline_mod_segments(scope.prefix)
+    };
+    state.out.symbols.push(ExtractedSymbol {
+        key: SymbolKey {
+            container: scope.prefix.map(str::to_string),
+            name: name.to_string(),
+            kind: kind_label.to_string(),
+            in_tests: state.in_tests,
+        },
+        line: node.start_position().row + 1 + state.line_offset,
+        nodes: item_nodes.to_vec(),
+        extra_caller_symbols,
+        declaration_tag: None,
+        broadens_to_module_callers: is_private_prod,
+    });
+    Some(())
+}
+
 fn visit_rust_mod<'a>(
     mod_node: Node<'a>,
     item_nodes: Vec<Node<'a>>,
-    scope_prefix: Option<&str>,
+    scope: &RustScope<'_>,
     state: &mut ExtractState<'a>,
+    pub_use_aliases: &mut HashMap<String, Vec<String>>,
 ) {
     let is_test_mod = state.in_tests || state.language.is_test_module(mod_node, state.bytes);
     let mod_name = field_text(mod_node, "name", state.bytes).unwrap_or("mod");
-    let next_scope = match scope_prefix {
+    let next_prefix = match scope.prefix {
         Some(prefix) => format!("{prefix}::{mod_name}"),
         None => mod_name.to_string(),
+    };
+    let next_scope = RustScope {
+        prefix: Some(&next_prefix),
+        in_private_mod: scope.in_private_mod || !has_visibility_modifier(mod_node),
     };
     if is_test_mod {
         state.out.rust_test_mods.push(RustTestMod {
@@ -160,14 +196,14 @@ fn visit_rust_mod<'a>(
         if let Some(body) = mod_node.child_by_field_name("body") {
             let prev_in_tests = state.in_tests;
             state.in_tests = true;
-            extract_rust_container(body, Some(&next_scope), state);
+            extract_rust_container(body, &next_scope, state, pub_use_aliases);
             state.in_tests = prev_in_tests;
         }
         return;
     }
     if let Some(body) = mod_node.child_by_field_name("body") {
         record_rust_item_header(mod_node, body, item_nodes, state);
-        extract_rust_container(body, Some(&next_scope), state);
+        extract_rust_container(body, &next_scope, state, pub_use_aliases);
     } else {
         state.out.module_items.extend(item_nodes);
     }
@@ -176,7 +212,7 @@ fn visit_rust_mod<'a>(
 fn visit_rust_impl<'a>(
     impl_node: Node<'a>,
     item_nodes: Vec<Node<'a>>,
-    scope_prefix: Option<&str>,
+    scope: &RustScope<'_>,
     state: &mut ExtractState<'a>,
 ) {
     let type_node = impl_node.child_by_field_name("type");
@@ -191,7 +227,7 @@ fn visit_rust_impl<'a>(
     };
     let mut extra_callers = Vec::new();
     if !state.in_tests {
-        extra_callers.extend(inline_mod_segments(scope_prefix));
+        extra_callers.extend(inline_mod_segments(scope.prefix));
         if let Some(node) = type_node {
             collect_rust_type_identifiers(node, state.bytes, &mut extra_callers);
         }
@@ -200,8 +236,15 @@ fn visit_rust_impl<'a>(
         }
     }
     let impl_label =
-        build_impl_container_label(scope_prefix, target_type.as_deref(), trait_name.as_deref());
-    let members_kind = extract_rust_impl_members(body, &impl_label, &extra_callers, state);
+        build_impl_container_label(scope.prefix, target_type.as_deref(), trait_name.as_deref());
+    let broadens_in_private_mod = !state.in_tests && scope.in_private_mod;
+    let members_kind = extract_rust_impl_members(
+        body,
+        &impl_label,
+        &extra_callers,
+        broadens_in_private_mod,
+        state,
+    );
     if !state.in_tests {
         let is_fail_closed =
             members_kind == ImplMembersKind::HasNonFunctionMembers || target_type.is_none();
@@ -256,6 +299,7 @@ fn extract_rust_impl_members<'a>(
     body: Node<'a>,
     impl_label: &str,
     extra_callers: &[String],
+    broadens_to_module_callers: bool,
     state: &mut ExtractState<'a>,
 ) -> ImplMembersKind {
     let mut pending_attrs: Vec<Node<'a>> = Vec::new();
@@ -284,7 +328,7 @@ fn extract_rust_impl_members<'a>(
                     nodes,
                     extra_caller_symbols: extra_callers.to_vec(),
                     declaration_tag: None,
-                    is_default_export: false,
+                    broadens_to_module_callers,
                 });
                 continue;
             }
@@ -292,6 +336,78 @@ fn extract_rust_impl_members<'a>(
         members_kind = ImplMembersKind::HasNonFunctionMembers;
     }
     members_kind
+}
+
+fn has_visibility_modifier(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    let visible = node
+        .children(&mut cursor)
+        .any(|child| child.kind() == "visibility_modifier");
+    visible
+}
+
+fn collect_pub_use_aliases(
+    use_decl: Node<'_>,
+    bytes: &[u8],
+    pub_use_aliases: &mut HashMap<String, Vec<String>>,
+) {
+    let mut stack = vec![use_decl];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "use_as_clause" {
+            record_use_as_alias(node, bytes, pub_use_aliases);
+            continue;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+}
+
+fn record_use_as_alias(
+    clause: Node<'_>,
+    bytes: &[u8],
+    pub_use_aliases: &mut HashMap<String, Vec<String>>,
+) {
+    let Some(path_text) = field_text(clause, "path", bytes) else {
+        return;
+    };
+    let Some(alias_text) = field_text(clause, "alias", bytes) else {
+        return;
+    };
+    let Some(target_leaf) = path_text
+        .rsplit("::")
+        .next()
+        .filter(|part| !part.is_empty())
+    else {
+        return;
+    };
+    pub_use_aliases
+        .entry(target_leaf.to_string())
+        .or_default()
+        .push(alias_text.to_string());
+}
+
+fn apply_rust_pub_use_aliases(
+    symbols: &mut [ExtractedSymbol<'_>],
+    pub_use_aliases: &HashMap<String, Vec<String>>,
+) {
+    if pub_use_aliases.is_empty() {
+        return;
+    }
+    for symbol in symbols {
+        if symbol.key.in_tests {
+            continue;
+        }
+        let mut matched_aliases = Vec::new();
+        if let Some(aliases) = pub_use_aliases.get(&symbol.key.name) {
+            matched_aliases.extend(aliases.iter().cloned());
+        }
+        for caller_name in &symbol.extra_caller_symbols {
+            if let Some(aliases) = pub_use_aliases.get(caller_name) {
+                matched_aliases.extend(aliases.iter().cloned());
+            }
+        }
+        symbol.extra_caller_symbols.extend(matched_aliases);
+    }
 }
 
 fn collect_rust_type_identifiers(root: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
