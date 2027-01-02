@@ -5,6 +5,7 @@ use tree_sitter::{Node, Tree};
 use crate::parsers::{lint_language_for, LintLanguage, ParserKind};
 
 use super::ast_compare::{is_node_equal_modulo_comments, non_comment_children};
+use super::binding_scope::{compute_binding_scope, BindingScope};
 use super::rename_guards::{
     collect_all_file_identifiers, collect_lexical_outer_identifiers, collect_python_scope_decls,
     collect_rust_macro_names, collect_subtree_identifiers, has_dynamic_scope_lookup,
@@ -160,24 +161,45 @@ fn match_function_header<'a>(
 }
 
 struct BodyRenameTracker<'a> {
+    body_node: Node<'a>,
     before_to_after: HashMap<&'a str, &'a str>,
     after_to_before: HashMap<&'a str, &'a str>,
-    local_bindings: HashSet<&'a str>,
+    binding_scopes: HashMap<&'a str, Vec<BindingScope>>,
+    references: HashMap<&'a str, Vec<(usize, usize)>>,
     forbidden_names: HashSet<&'a str>,
     macro_names: HashSet<String>,
     renamed_pairs: Vec<(&'a str, &'a str)>,
 }
 
 impl<'a> BodyRenameTracker<'a> {
-    fn new() -> Self {
+    fn new(body_node: Node<'a>) -> Self {
         Self {
+            body_node,
             before_to_after: HashMap::new(),
             after_to_before: HashMap::new(),
-            local_bindings: HashSet::new(),
+            binding_scopes: HashMap::new(),
+            references: HashMap::new(),
             forbidden_names: HashSet::new(),
             macro_names: HashSet::new(),
             renamed_pairs: Vec::new(),
         }
+    }
+
+    fn has_valid_scope_for(&self, name: &str) -> bool {
+        let Some(scopes) = self.binding_scopes.get(name) else {
+            return false;
+        };
+        if scopes.is_empty() {
+            return false;
+        }
+        let Some(refs) = self.references.get(name) else {
+            return true;
+        };
+        refs.iter().all(|&(start_byte, end_byte)| {
+            scopes
+                .iter()
+                .any(|scope| scope.is_reference_covered(start_byte, end_byte))
+        })
     }
 
     fn can_record_pair(&mut self, before_name: &'a str, after_name: &'a str) -> bool {
@@ -211,7 +233,7 @@ fn is_valid_body_rename<'a>(
     if has_dynamic_scope_lookup(state.kind, before_body, state.before_bytes) {
         return false;
     }
-    let mut tracker = BodyRenameTracker::new();
+    let mut tracker = BodyRenameTracker::new(before_body);
     collect_lexical_outer_identifiers(
         file_root,
         before_body,
@@ -237,7 +259,7 @@ fn is_valid_body_rename<'a>(
         .renamed_pairs
         .iter()
         .all(|&(before_name, after_name)| {
-            tracker.local_bindings.contains(before_name)
+            tracker.has_valid_scope_for(before_name)
                 && !tracker.forbidden_names.contains(before_name)
                 && !tracker.macro_names.contains(before_name)
                 && !file_idents.contains(after_name)
@@ -358,11 +380,22 @@ fn is_body_identifier_valid<'a>(
     tracker: &mut BodyRenameTracker<'a>,
 ) -> bool {
     let Some(parent) = before_node.parent() else {
+        tracker
+            .references
+            .entry(before_text)
+            .or_default()
+            .push((before_node.start_byte(), before_node.end_byte()));
         return tracker.can_record_pair(before_text, after_text);
     };
     if state.language.is_local_var_binding(before_node, parent) {
         if !is_rust_pattern_variant_candidate(state.kind, before_node, before_text) {
-            tracker.local_bindings.insert(before_text);
+            if let Some(scope) = compute_binding_scope(state.kind, before_node, tracker.body_node) {
+                tracker
+                    .binding_scopes
+                    .entry(before_text)
+                    .or_default()
+                    .push(scope);
+            }
         }
         return tracker.can_record_pair(before_text, after_text);
     }
@@ -375,6 +408,11 @@ fn is_body_identifier_valid<'a>(
         tracker.forbidden_names.insert(before_text);
         return true;
     }
+    tracker
+        .references
+        .entry(before_text)
+        .or_default()
+        .push((before_node.start_byte(), before_node.end_byte()));
     tracker.can_record_pair(before_text, after_text)
 }
 

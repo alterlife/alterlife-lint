@@ -125,7 +125,7 @@ fn evaluate_caller_hit(
         return Some("imports_modified_file");
     };
     if let Some(symbol_name) = hit.symbol.as_deref() {
-        if symbol_set.contains(symbol_name) {
+        if symbol_set.contains(symbol_name) || matches_rust_module_symbol(hit, symbol_set) {
             return Some("imports_changed_symbol");
         }
         if !is_target_module_name(&hit.target, symbol_name) {
@@ -137,19 +137,38 @@ fn evaluate_caller_hit(
     matches_whole_module.then_some("imports_changed_symbol")
 }
 
+fn matches_rust_module_symbol(hit: &ImporterHit, symbol_set: &HashSet<String>) -> bool {
+    if path_extension(&hit.target) != "rs" {
+        return false;
+    }
+    let segments: Vec<&str> = hit
+        .module
+        .split("::")
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let target_module = target_module_stem(&hit.target);
+    let start_index = target_module
+        .and_then(|name| segments.iter().rposition(|&segment| segment == name))
+        .map_or(0, |position| position + 1);
+    segments[start_index..]
+        .iter()
+        .filter(|&&segment| !matches!(segment, "crate" | "self" | "super"))
+        .any(|&segment| symbol_set.contains(segment))
+}
+
 fn is_target_module_name(target: &Path, symbol_name: &str) -> bool {
-    let stem = target
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
+    target_module_stem(target).is_some_and(|stem| stem == symbol_name)
+}
+
+fn target_module_stem(target: &Path) -> Option<&str> {
+    let stem = target.file_stem().and_then(|name| name.to_str())?;
     if matches!(stem, "__init__" | "mod" | "index") {
         return target
             .parent()
             .and_then(|parent| parent.file_name())
-            .and_then(|name| name.to_str())
-            .is_some_and(|dir_name| dir_name == symbol_name);
+            .and_then(|name| name.to_str());
     }
-    stem == symbol_name
+    Some(stem)
 }
 
 fn update_caller_reason(

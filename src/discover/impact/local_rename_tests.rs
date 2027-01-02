@@ -93,6 +93,14 @@ fn rejects_unsafe_python_renames() {
             "def shadow(raw):\n    first = raw\n    raw = 2\n    return first + raw\n",
             "def shadow(raw):\n    first = cleaned\n    cleaned = 2\n    return first + cleaned\n",
         ),
+        (
+            "def comp_shadow(items):\n    mapped = [len for len in items]\n    return len(mapped)\n",
+            "def comp_shadow(items):\n    mapped = [elem for elem in items]\n    return elem(mapped)\n",
+        ),
+        (
+            "def debug_expr():\n    total = 1\n    return f'{total + 1=}'\n",
+            "def debug_expr():\n    summed = 1\n    return f'{summed + 1=}'\n",
+        ),
     ];
     for (before, after) in cases {
         assert!(!is_rename(ParserKind::Python, before, after), "{before}");
@@ -149,6 +157,10 @@ fn rejects_unsafe_script_renames() {
         (
             "export function calc() {\n  const total = 1;\n  return eval('total');\n}\n",
             "export function calc() {\n  const summed = 1;\n  return eval('total');\n}\n",
+        ),
+        (
+            "export function fail(flag: boolean) {\n  if (flag) { const Error = 0; console.log(Error); }\n  throw new Error('bad');\n}\n",
+            "export function fail(flag: boolean) {\n  if (flag) { const Code = 0; console.log(Code); }\n  throw new Code('bad');\n}\n",
         ),
     ];
     for (before, after) in ts_cases {
@@ -225,6 +237,18 @@ fn rejects_unsafe_rust_renames() {
         (
             "pub fn log_raw() -> String {\n    let total = 1;\n    format!(r#\"{total}\"#)\n}\n",
             "pub fn log_raw() -> String {\n    let summed = 1;\n    format!(r#\"{total}\"#)\n}\n",
+        ),
+        (
+            "pub fn block_shadow(input: String) {\n    { let drop = 1; let _ = drop; }\n    drop(input);\n}\n",
+            "pub fn block_shadow(input: String) {\n    { let count = 1; let _ = count; }\n    count(input);\n}\n",
+        ),
+        (
+            "pub fn use_before_let(input: String) {\n    drop(input);\n    let drop = 1;\n    let _ = drop;\n}\n",
+            "pub fn use_before_let(input: String) {\n    count(input);\n    let count = 1;\n    let _ = count;\n}\n",
+        ),
+        (
+            "pub fn self_init(input: String) {\n    let drop = drop(input);\n    let _ = drop;\n}\n",
+            "pub fn self_init(input: String) {\n    let count = count(input);\n    let _ = count;\n}\n",
         ),
     ];
     for (before, after) in cases {

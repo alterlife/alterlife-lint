@@ -88,17 +88,29 @@ fn classify_markup_with_changed_template(
     after_units: &[SourceUnit],
     file_in_tests: bool,
 ) -> SourceClassification {
+    if !is_unit_slice_syntactically_valid(before_units)
+        || !is_unit_slice_syntactically_valid(after_units)
+    {
+        return SourceClassification::ParseError;
+    }
     let mut detail =
         match classify_unit_pairs(relative_path, before_units, after_units, file_in_tests) {
             SourceClassification::AstChanged(inner) => inner,
-            SourceClassification::ParseError => return SourceClassification::ParseError,
-            SourceClassification::CommentsOrFormatting
+            SourceClassification::ParseError
+            | SourceClassification::CommentsOrFormatting
             | SourceClassification::LocalRename
             | SourceClassification::UnsupportedFile => fail_closed_ast_change(),
         };
     detail.module_level_changed = true;
     detail.only_inline_rust_tests_changed = false;
     SourceClassification::AstChanged(detail)
+}
+
+fn is_unit_slice_syntactically_valid(units: &[SourceUnit]) -> bool {
+    units.iter().all(|unit| {
+        let language = lint_language_for(unit.kind);
+        parse_source(language, &unit.code).is_some_and(|tree| !tree.root_node().has_error())
+    })
 }
 
 fn fail_closed_ast_change() -> AstChangeDetail {
@@ -273,16 +285,15 @@ const TRAILING_COMMA_FORMATTING_KINDS: &[&str] = &[
     "named_imports",
     "export_clause",
     "enum_body",
-    "type_parameters",
-    "type_arguments",
     "field_declaration_list",
     "enum_variant_list",
     "field_initializer_list",
     "use_list",
-    "where_clause",
     "match_block",
     "array_expression",
 ];
+
+const ANGLE_TRAILING_COMMA_KINDS: &[&str] = &["type_parameters", "type_arguments"];
 
 pub fn non_comment_children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
@@ -295,19 +306,30 @@ pub fn non_comment_children(node: Node<'_>) -> Vec<Node<'_>> {
 }
 
 fn strip_trailing_formatting_comma(parent_kind: &str, children: &mut Vec<Node<'_>>) {
-    if !TRAILING_COMMA_FORMATTING_KINDS.contains(&parent_kind) {
+    if parent_kind == "where_clause" {
+        let len = children.len();
+        if len >= 3 && children[len - 1].kind() == "," && children[len - 2].kind() != "," {
+            children.pop();
+        }
         return;
     }
     let len = children.len();
     if len < 4 {
         return;
     }
-    let last_is_closer = matches!(children[len - 1].kind(), ")" | "]" | "}");
+    let matches_closer = is_trailing_comma_closer(parent_kind, children[len - 1].kind());
     let prev_is_comma = children[len - 2].kind() == ",";
-    let before_comma_is_item = !matches!(children[len - 3].kind(), "," | "(" | "[" | "{");
-    if last_is_closer && prev_is_comma && before_comma_is_item {
+    let before_comma_is_item = !matches!(children[len - 3].kind(), "," | "(" | "[" | "{" | "<");
+    if matches_closer && prev_is_comma && before_comma_is_item {
         children.remove(len - 2);
     }
+}
+
+fn is_trailing_comma_closer(parent_kind: &str, last_kind: &str) -> bool {
+    if TRAILING_COMMA_FORMATTING_KINDS.contains(&parent_kind) {
+        return matches!(last_kind, ")" | "]" | "}");
+    }
+    ANGLE_TRAILING_COMMA_KINDS.contains(&parent_kind) && last_kind == ">"
 }
 
 pub fn is_node_equal_modulo_comments(

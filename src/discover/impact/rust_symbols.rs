@@ -113,6 +113,11 @@ fn visit_rust_item<'a>(
     }
     if let Some(kind_label) = rust_symbol_kind(node.kind()) {
         if let Some(name) = field_text(node, "name", state.bytes) {
+            let extra_caller_symbols = if state.in_tests {
+                Vec::new()
+            } else {
+                inline_mod_segments(scope_prefix)
+            };
             state.out.symbols.push(ExtractedSymbol {
                 key: SymbolKey {
                     container: scope_prefix.map(str::to_string),
@@ -122,7 +127,7 @@ fn visit_rust_item<'a>(
                 },
                 line: node.start_position().row + 1 + state.line_offset,
                 nodes: item_nodes,
-                extra_caller_symbols: Vec::new(),
+                extra_caller_symbols,
                 declaration_tag: None,
                 is_default_export: false,
             });
@@ -186,7 +191,11 @@ fn visit_rust_impl<'a>(
         }
         return;
     };
-    let mut extra_callers = Vec::new();
+    let mut extra_callers = if state.in_tests {
+        Vec::new()
+    } else {
+        inline_mod_segments(scope_prefix)
+    };
     if let Some(ref resolved_type) = target_type {
         extra_callers.push(resolved_type.clone());
     }
@@ -299,6 +308,17 @@ fn extract_rust_base_type_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
             .and_then(|inner| extract_rust_base_type_name(inner, bytes)),
         _ => None,
     }
+}
+
+fn inline_mod_segments(scope_prefix: Option<&str>) -> Vec<String> {
+    let Some(prefix) = scope_prefix else {
+        return Vec::new();
+    };
+    prefix
+        .split("::")
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn rust_symbol_kind(node_kind: &str) -> Option<&'static str> {

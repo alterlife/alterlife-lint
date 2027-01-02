@@ -637,3 +637,74 @@ fn detects_inline_mod_header_changes_and_semantic_commas() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn resolves_rust_inline_mod_enum_variant_and_inline_test_edited_callers() {
+    let repo = init_git_repo("rust-inline-callers");
+    write_repo_file(
+        &repo,
+        "Cargo.toml",
+        b"[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/lib.rs",
+        b"pub mod auth;\npub mod mod_caller;\npub mod variant_caller;\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/auth.rs",
+        b"pub enum AuthState { Valid, Expired }\npub mod nested {\n    pub fn verify() -> bool { true }\n}\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/mod_caller.rs",
+        b"use crate::auth::nested;\npub fn run() -> bool { nested::verify() }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert!(super::run()); }\n}\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/variant_caller.rs",
+        b"use crate::auth::AuthState::Valid;\npub fn ok() -> crate::auth::AuthState { Valid }\n",
+    );
+    write_repo_file(
+        &repo,
+        "ui/View.svelte",
+        b"<script>\nconst count = 1;\n</script>\n<p>{count}</p>\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "src/auth.rs",
+        b"pub enum AuthState { Valid, Expired, Revoked }\npub mod nested {\n    pub fn verify() -> bool { false }\n}\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/mod_caller.rs",
+        b"use crate::auth::nested;\npub fn run() -> bool { nested::verify() }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert_eq!(super::run(), true); }\n}\n",
+    );
+    write_repo_file(
+        &repo,
+        "ui/View.svelte",
+        b"<script lang=\"ts\">\nconst count: number = 1;\n</script>\n<p>{count}</p>\n",
+    );
+    let head = commit_all(&repo, "update rust inline mod and svelte lang");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/mod_caller.rs"
+            && entry["role"] == "caller"
+            && entry["is_test"] == false
+    }));
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/variant_caller.rs"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_changed_symbol"
+    }));
+    assert!(impacted
+        .iter()
+        .any(|entry| entry["path"] == "ui/View.svelte" && entry["reason"] == "ast_changed"));
+
+    let _ = fs::remove_dir_all(&repo);
+}

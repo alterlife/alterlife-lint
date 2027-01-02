@@ -107,13 +107,29 @@ pub fn is_forbidden_rename_node(kind: ParserKind, node: Node<'_>) -> bool {
 }
 
 fn is_python_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
+    if is_inside_python_debug_fstring(node) {
+        return true;
+    }
     match parent.kind() {
         "attribute" => is_field(parent, "attribute", node),
         "keyword_argument" => is_field(parent, "name", node),
         "lambda_parameters" => true,
-        "interpolation" => has_child_kind(parent, "="),
         _ => false,
     }
+}
+
+fn is_inside_python_debug_fstring(node: Node<'_>) -> bool {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if parent.kind() == "interpolation" && has_child_kind(parent, "=") {
+            return true;
+        }
+        if matches!(parent.kind(), "block" | "function_definition" | "module") {
+            return false;
+        }
+        current = parent;
+    }
+    false
 }
 
 fn is_script_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {

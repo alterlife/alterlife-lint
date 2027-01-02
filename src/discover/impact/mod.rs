@@ -1,4 +1,5 @@
 mod ast_compare;
+mod binding_scope;
 mod callers;
 mod git;
 mod local_rename;
@@ -293,9 +294,6 @@ fn record_ast_changed_file(
     let effective_is_test = file_in_tests || detail.only_inline_rust_tests_changed;
     let caller_filter = build_caller_filter(&detail, file_in_tests);
     accumulator.changed_symbols.extend(detail.changed_symbols);
-    accumulator
-        .impacted_modified_paths
-        .insert(PathBuf::from(&entry.path));
     accumulator.impacted_files.push(ImpactedFile {
         path: entry.path.clone(),
         role: "modified".to_string(),
@@ -305,6 +303,9 @@ fn record_ast_changed_file(
     if detail.only_inline_rust_tests_changed {
         return;
     }
+    accumulator
+        .impacted_modified_paths
+        .insert(PathBuf::from(&entry.path));
     accumulator.caller_targets.push(CallerLookupTarget {
         lookup_paths: vec![PathBuf::from(&entry.path)],
         filter_symbols: caller_filter,
