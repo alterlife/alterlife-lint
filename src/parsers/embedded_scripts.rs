@@ -42,6 +42,7 @@ fn extract_astro_frontmatter(source: &str) -> Option<(SourceUnit, usize)> {
                 kind: ParserKind::TypeScript,
                 code: source[first.len()..offset].to_string(),
                 line_offset: 1,
+                byte_range: first.len()..offset,
             };
             return Some((unit, offset + line.len()));
         }
@@ -92,6 +93,7 @@ fn next_script_unit(
         kind,
         code: source[body_start..close_start].to_string(),
         line_offset,
+        byte_range: body_start..close_start,
     };
     Some((next_cursor, Some(unit)))
 }

@@ -116,6 +116,197 @@ fn finds_polyglot_and_embedded_script_importers_with_expected_schema() {
     assert_eq!(hits[2]["line"], 2);
     assert_eq!(hits[2]["module"], "../src/kit");
     assert_eq!(hits[2]["symbol"], "calc");
+    assert!(hits.iter().all(|hit| hit["is_test"] == false));
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+fn write_symbol_filter_fixture(work_dir: &Path) -> PathBuf {
+    fs::create_dir_all(work_dir.join("pkg")).unwrap();
+    fs::create_dir_all(work_dir.join("src/__tests__")).unwrap();
+    fs::create_dir_all(work_dir.join("custom_checks")).unwrap();
+    fs::write(
+        work_dir.join("pkg/auth.py"),
+        "def login():\n    pass\n\ndef logout():\n    pass\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/caller_login.py"),
+        "from pkg.auth import login\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/caller_logout.py"),
+        "from pkg.auth import logout\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/caller_wildcard.py"),
+        "from pkg.auth import *\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/caller_stem.py"),
+        "from pkg import auth\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/__tests__/auth_test.py"),
+        "from pkg.auth import login\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("custom_checks/verify.py"),
+        "from pkg.auth import logout\n",
+    )
+    .unwrap();
+    let config_path = work_dir.join("rules.toml");
+    fs::write(
+        &config_path,
+        "[[config]]\nfiles = [\"custom_checks/**\"]\ntest_scope = true\n",
+    )
+    .unwrap();
+    config_path
+}
+
+fn run_find_importers_filtered(
+    root: &Path,
+    config_path: &Path,
+    symbols: &[&str],
+    target: &str,
+) -> Vec<serde_json::Value> {
+    let mut command = Command::new(bin_path());
+    command
+        .args(["find-importers", "--root"])
+        .arg(root)
+        .arg("--config")
+        .arg(config_path);
+    for symbol in symbols {
+        command.args(["--symbol", symbol]);
+    }
+    let output = command.arg(target).output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn filters_importers_by_symbol_fails_closed_and_tags_test_callers() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-symbols");
+    let _ = fs::remove_dir_all(&work_dir);
+    let config_path = write_symbol_filter_fixture(&work_dir);
+
+    let login_hits =
+        run_find_importers_filtered(&work_dir, &config_path, &["login"], "pkg/auth.py");
+    let callers: Vec<(&str, bool)> = login_hits
+        .iter()
+        .map(|hit| {
+            (
+                hit["caller"].as_str().unwrap(),
+                hit["is_test"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        callers,
+        vec![
+            ("src/__tests__/auth_test.py", true),
+            ("src/caller_login.py", false),
+            ("src/caller_stem.py", false),
+            ("src/caller_wildcard.py", false),
+        ]
+    );
+
+    let multi_hits =
+        run_find_importers_filtered(&work_dir, &config_path, &["login", "logout"], "pkg/auth.py");
+    assert!(multi_hits
+        .iter()
+        .any(|hit| hit["caller"] == "custom_checks/verify.py" && hit["is_test"] == true));
+    assert!(multi_hits
+        .iter()
+        .any(|hit| hit["caller"] == "src/caller_logout.py" && hit["is_test"] == false));
+
+    let empty_symbol = Command::new(bin_path())
+        .args(["find-importers", "--root"])
+        .arg(&work_dir)
+        .args(["--symbol", "   ", "pkg/auth.py"])
+        .output()
+        .unwrap();
+    assert_eq!(empty_symbol.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+fn write_default_and_nested_fixture(work_dir: &Path) {
+    fs::create_dir_all(work_dir.join("src")).unwrap();
+    fs::write(
+        work_dir.join("src/auth.ts"),
+        "export default function verifyToken() { return true; }\nexport function other() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/default_caller.ts"),
+        "import myVerifier from './auth';\nmyVerifier();\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/named_default_caller.ts"),
+        "import { default as check } from './auth';\ncheck();\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/other_caller.ts"),
+        "import { other } from './auth';\nother();\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/mode.rs"),
+        "pub enum AuthMode { Strict }\npub fn unused_helper() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/variant_caller.rs"),
+        "use crate::mode::AuthMode::Strict;\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/helper_caller.rs"),
+        "use crate::mode::unused_helper;\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn keeps_ts_default_imports_and_rust_nested_path_imports_when_filtering_by_symbol() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-fail-closed");
+    let _ = fs::remove_dir_all(&work_dir);
+    write_default_and_nested_fixture(&work_dir);
+
+    let query_callers = |symbol: &str, target: &str| -> Vec<String> {
+        let output = Command::new(bin_path())
+            .args(["find-importers", "--root"])
+            .arg(&work_dir)
+            .args(["--symbol", symbol, target])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let hits: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+        hits.iter()
+            .map(|hit| hit["caller"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    assert_eq!(
+        query_callers("verifyToken", "src/auth.ts"),
+        vec!["src/default_caller.ts", "src/named_default_caller.ts"]
+    );
+    assert_eq!(
+        query_callers("AuthMode", "src/mode.rs"),
+        vec!["src/variant_caller.rs"]
+    );
 
     let _ = fs::remove_dir_all(&work_dir);
 }

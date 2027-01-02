@@ -1,5 +1,7 @@
 use tree_sitter::Node;
 
+use crate::parsers::is_comment_kind;
+
 pub(super) fn has_boolean_return(node: Node<'_>, bytes: &[u8]) -> bool {
     if let Some(ret_node) = node.child_by_field_name("return_type") {
         return ret_node
@@ -96,24 +98,97 @@ fn has_allow_in_token_tree(arguments: Node<'_>, bytes: &[u8]) -> bool {
     })
 }
 
-pub(super) fn is_test_module(node: Node<'_>, bytes: &[u8]) -> bool {
+pub(crate) fn is_test_module(node: Node<'_>, bytes: &[u8]) -> bool {
     if node.kind() != "mod_item" {
         return false;
     }
     let mut previous = node.prev_sibling();
     while let Some(sibling) = previous {
+        if is_comment_kind(sibling.kind()) {
+            previous = sibling.prev_sibling();
+            continue;
+        }
         if sibling.kind() != "attribute_item" {
             break;
         }
-        if sibling
-            .utf8_text(bytes)
-            .is_ok_and(|text| text.contains("cfg(test)"))
-        {
+        if is_cfg_test_attribute_item(sibling, bytes) {
             return true;
         }
         previous = sibling.prev_sibling();
     }
     false
+}
+
+pub(crate) fn is_test_module_attribute(node: Node<'_>, bytes: &[u8]) -> bool {
+    if node.kind() != "attribute_item" {
+        return false;
+    }
+    let mut next = node.next_sibling();
+    while let Some(sibling) = next {
+        if is_comment_kind(sibling.kind()) || sibling.kind() == "attribute_item" {
+            next = sibling.next_sibling();
+            continue;
+        }
+        return is_test_module(sibling, bytes);
+    }
+    false
+}
+
+fn is_cfg_test_attribute_item(attribute_item: Node<'_>, bytes: &[u8]) -> bool {
+    let mut cursor = attribute_item.walk();
+    let Some(attribute) = attribute_item
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "attribute")
+    else {
+        return false;
+    };
+    let Some(name) = attribute
+        .named_child(0)
+        .and_then(|child| child.utf8_text(bytes).ok())
+    else {
+        return false;
+    };
+    if name != "cfg" {
+        return false;
+    }
+    let Some(arguments) = attribute.child_by_field_name("arguments") else {
+        return false;
+    };
+    is_cfg_test_token_tree(arguments, bytes)
+}
+
+fn is_cfg_test_token_tree(token_tree: Node<'_>, bytes: &[u8]) -> bool {
+    let tokens = meaningful_tree_tokens(token_tree);
+    if tokens.len() == 1 {
+        return is_test_identifier(tokens[0], bytes);
+    }
+    if tokens.len() == 2
+        && tokens[0].kind() == "identifier"
+        && tokens[0].utf8_text(bytes).ok() == Some("all")
+        && tokens[1].kind() == "token_tree"
+    {
+        return has_all_test_predicate(tokens[1], bytes);
+    }
+    false
+}
+
+fn has_all_test_predicate(inner_tree: Node<'_>, bytes: &[u8]) -> bool {
+    let tokens = meaningful_tree_tokens(inner_tree);
+    tokens
+        .split(|token| token.kind() == ",")
+        .any(|segment| segment.len() == 1 && is_test_identifier(segment[0], bytes))
+}
+
+fn meaningful_tree_tokens(token_tree: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = token_tree.walk();
+    token_tree
+        .children(&mut cursor)
+        .filter(|child| !matches!(child.kind(), "(" | ")") && !is_comment_kind(child.kind()))
+        .collect()
+}
+
+fn is_test_identifier(node: Node<'_>, bytes: &[u8]) -> bool {
+    node.kind() == "identifier" && node.utf8_text(bytes).ok() == Some("test")
 }
 
 #[cfg(test)]
@@ -181,5 +256,49 @@ fn run_checks() {}
             stack.extend(node.children(&mut cursor));
         }
         assert_eq!(allows, 4);
+    }
+
+    #[test]
+    fn distinguishes_cfg_test_modules_from_negated_or_doc_attributes() {
+        let source = "\
+#[cfg(test)]
+// comment between attr and mod
+mod direct_tests {}
+
+#[cfg(all(test, unix))]
+mod all_tests {}
+
+#[cfg(not(test))]
+mod non_test_prod {}
+
+#[cfg(any(test, unix))]
+mod shared_prod {}
+
+#[cfg(all(not(test), unix))]
+mod negated_all_prod {}
+
+#[doc = \"cfg(test)\"]
+mod doc_only_prod {}
+";
+        let tree = parse_source(&RUST, source).unwrap();
+        let bytes = source.as_bytes();
+        let mut detected_mods = Vec::new();
+        let mut detected_attributes = 0usize;
+        let mut cursor = tree.root_node().walk();
+        for child in tree.root_node().children(&mut cursor) {
+            if is_test_module(child, bytes) {
+                let name = child
+                    .child_by_field_name("name")
+                    .unwrap()
+                    .utf8_text(bytes)
+                    .unwrap();
+                detected_mods.push(name.to_string());
+            }
+            if is_test_module_attribute(child, bytes) {
+                detected_attributes += 1;
+            }
+        }
+        assert_eq!(detected_mods, vec!["direct_tests", "all_tests"]);
+        assert_eq!(detected_attributes, 2);
     }
 }

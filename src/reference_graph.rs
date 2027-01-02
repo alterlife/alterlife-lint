@@ -19,6 +19,7 @@ pub struct ImporterHit {
     pub line: usize,
     pub module: String,
     pub symbol: Option<String>,
+    pub is_default_import: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -453,6 +454,7 @@ fn collect_caller_hits(
                     line: import_entry.line,
                     module: import_entry.module.clone(),
                     symbol: import_entry.symbol.clone(),
+                    is_default_import: import_entry.is_default_import,
                 });
             }
         }

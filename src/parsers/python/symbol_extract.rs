@@ -69,6 +69,10 @@ fn extract_from_stmt(node: Node<'_>, line: usize, sink: &mut IndexSink<'_>) {
         if Some(child.id()) == mod_id {
             continue;
         }
+        if child.kind() == "wildcard_import" {
+            sink.push_import(mod_name.clone(), None, line);
+            continue;
+        }
         let symbol = match child.kind() {
             "aliased_import" => field_text(child, "name", sink.bytes),
             "dotted_name" | "identifier" => node_text(child, sink.bytes),
@@ -91,6 +95,7 @@ mod tests {
         let source = "\
 import os, sys as system_mod
 from pathlib import Path, PurePath as PP
+from pkg.auth import *
 
 @decorator
 def verify_item():
@@ -115,15 +120,20 @@ class ConfigRecord:
         assert!(sink.imports.iter().any(|import_entry| {
             import_entry.module == "pathlib" && import_entry.symbol.as_deref() == Some("PurePath")
         }));
+        assert!(sink.imports.iter().any(|import_entry| {
+            import_entry.module == "pkg.auth" && import_entry.symbol.is_none()
+        }));
         assert!(sink.symbols.iter().any(|symbol_entry| {
             symbol_entry.name == "verify_item"
                 && symbol_entry.kind == "function"
-                && symbol_entry.line == 15
+                && symbol_entry.line == 16
+                && symbol_entry.end_line == 17
         }));
         assert!(sink.symbols.iter().any(|symbol_entry| {
             symbol_entry.name == "ConfigRecord"
                 && symbol_entry.kind == "class"
-                && symbol_entry.line == 19
+                && symbol_entry.line == 20
+                && symbol_entry.end_line == 21
         }));
     }
 }
