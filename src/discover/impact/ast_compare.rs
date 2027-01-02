@@ -259,25 +259,53 @@ fn collect_ast_change_detail(
     }
 }
 
+const TRAILING_COMMA_FORMATTING_KINDS: &[&str] = &[
+    "parameters",
+    "argument_list",
+    "list",
+    "dictionary",
+    "set",
+    "import_from_statement",
+    "formal_parameters",
+    "arguments",
+    "object",
+    "object_type",
+    "named_imports",
+    "export_clause",
+    "enum_body",
+    "type_parameters",
+    "type_arguments",
+    "field_declaration_list",
+    "enum_variant_list",
+    "field_initializer_list",
+    "use_list",
+    "where_clause",
+    "match_block",
+    "array_expression",
+];
+
 pub fn non_comment_children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
     let mut children: Vec<Node<'_>> = node
         .children(&mut cursor)
         .filter(|child| !is_comment_kind(child.kind()))
         .collect();
-    strip_trailing_formatting_comma(&mut children);
+    strip_trailing_formatting_comma(node.kind(), &mut children);
     children
 }
 
-fn strip_trailing_formatting_comma(children: &mut Vec<Node<'_>>) {
+fn strip_trailing_formatting_comma(parent_kind: &str, children: &mut Vec<Node<'_>>) {
+    if !TRAILING_COMMA_FORMATTING_KINDS.contains(&parent_kind) {
+        return;
+    }
     let len = children.len();
-    if len < 3 {
+    if len < 4 {
         return;
     }
     let last_is_closer = matches!(children[len - 1].kind(), ")" | "]" | "}");
     let prev_is_comma = children[len - 2].kind() == ",";
-    let before_comma_not_comma = children[len - 3].kind() != ",";
-    if last_is_closer && prev_is_comma && before_comma_not_comma {
+    let before_comma_is_item = !matches!(children[len - 3].kind(), "," | "(" | "[" | "{");
+    if last_is_closer && prev_is_comma && before_comma_is_item {
         children.remove(len - 2);
     }
 }

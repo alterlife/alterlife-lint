@@ -85,6 +85,7 @@ pub fn collect_diff_entries(
         "diff",
         "--raw",
         "-z",
+        "--no-relative",
         "--no-ext-diff",
         "--no-textconv",
         base_sha,

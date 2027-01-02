@@ -208,7 +208,7 @@ Pin both the action ref and `version` tag for repeatable CI builds.
 
 ## Configuration (`alterlife-lint.toml`)
 
-`lint` auto-discovers `alterlife-lint.toml` in ancestor directories or reads `--config`. Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
+`lint` and `impact` auto-discover `alterlife-lint.toml` in ancestor directories or read `--config`. Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
 
 Override rules or allowlist repo conventions in `alterlife-lint.toml` (full rule list and details in [docs/rules.md](docs/rules.md)):
 
@@ -297,7 +297,7 @@ Globs in `ignores`, `[[config]].files`, and `[[custom_rules]].files` match relat
 
 ```mermaid
 flowchart LR
-    Config["Load config (lint only)"] --> Walk["Discover files"]
+    Config["Load config (lint and impact)"] --> Walk["Discover files"]
     Walk --> LintFiles["File checks + custom regex"]
     LintFiles --> Parse["Parse source units (Tree-sitter)"]
     Parse --> AstRules["AST rule checks"]
@@ -307,5 +307,5 @@ flowchart LR
 ```
 
 - **Single-file AST scope**: Each file or embedded script unit is parsed in isolation without type checking or a cross-file call graph. Astro/Svelte scripts turn off `hygiene/unused-private-fn` by default.
-- **File discovery**: Honors `.gitignore`, skips directories listed in `HARD_IGNORED_DIRS` ([src/file_discovery.rs](src/file_discovery.rs)), applies `ignores` globs during `lint`, and drops binary or non-UTF-8 files.
+- **File discovery**: Honors `.gitignore`, skips directories listed in `HARD_IGNORED_DIRS` ([src/file_discovery.rs](src/file_discovery.rs)), applies `ignores` globs during `lint` and `impact` (`ReferenceGraph` lookup), and drops binary or non-UTF-8 files.
 - **`lint` vs `index`**: `lint` runs built-in rules on default text extensions (plus paths matched by `parser` or explicit `[[config]].files` globs), lazily parses Markdown and builds the file index or `ReferenceGraph` only when active document/graph rules require it, and runs `[[custom_rules]]` (`file`, `node_text`, `ast_query`) on matching UTF-8 files. `index` ignores `alterlife-lint.toml` and skips non-code files (`.md`, `.json`, `.yml`, `.yaml`, `.toml`, `.css`).

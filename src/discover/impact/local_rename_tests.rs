@@ -81,6 +81,18 @@ fn rejects_unsafe_python_renames() {
             "def outer():\n    def inner(param):\n        return param\n    return inner(1)\n",
             "def outer():\n    def inner(renamed):\n        return renamed\n    return inner(1)\n",
         ),
+        (
+            "def make_config():\n    class Config:\n        timeout = 10\n    return Config\n",
+            "def make_config():\n    class Config:\n        deadline = 10\n    return Config\n",
+        ),
+        (
+            "def load():\n    import json\n    return json\n",
+            "def load():\n    import codec\n    return codec\n",
+        ),
+        (
+            "def shadow(raw):\n    first = raw\n    raw = 2\n    return first + raw\n",
+            "def shadow(raw):\n    first = cleaned\n    cleaned = 2\n    return first + cleaned\n",
+        ),
     ];
     for (before, after) in cases {
         assert!(!is_rename(ParserKind::Python, before, after), "{before}");
@@ -205,6 +217,14 @@ fn rejects_unsafe_rust_renames() {
         (
             "pub fn check(opt: Option<usize>) -> usize {\n    match opt {\n        None => 0,\n        Some(count) => count,\n    }\n}\n",
             "pub fn check(opt: Option<usize>) -> usize {\n    match opt {\n        Other => 0,\n        Some(count) => count,\n    }\n}\n",
+        ),
+        (
+            "pub fn shadow(raw: &str) -> usize {\n    let raw = raw.trim();\n    raw.len()\n}\n",
+            "pub fn shadow(raw: &str) -> usize {\n    let cleaned = cleaned.trim();\n    cleaned.len()\n}\n",
+        ),
+        (
+            "pub fn log_raw() -> String {\n    let total = 1;\n    format!(r#\"{total}\"#)\n}\n",
+            "pub fn log_raw() -> String {\n    let summed = 1;\n    format!(r#\"{total}\"#)\n}\n",
         ),
     ];
     for (before, after) in cases {

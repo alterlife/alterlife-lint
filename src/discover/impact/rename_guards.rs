@@ -3,8 +3,40 @@ use std::collections::HashSet;
 use tree_sitter::Node;
 
 use crate::parsers::ParserKind;
+use crate::rules::ref_scan::for_each_braced_ident;
 
 const PYTHON_DYNAMIC_LOOKUPS: &[&str] = &["locals", "vars", "eval", "exec", "dir"];
+
+pub fn is_rename_scope_function(kind: ParserKind, node_kind: &str) -> bool {
+    match kind {
+        ParserKind::Python => node_kind == "function_definition",
+        ParserKind::TypeScript | ParserKind::Tsx | ParserKind::JavaScript => matches!(
+            node_kind,
+            "function_declaration"
+                | "generator_function_declaration"
+                | "function_expression"
+                | "arrow_function"
+                | "method_definition"
+        ),
+        ParserKind::Rust => matches!(node_kind, "function_item" | "closure_expression"),
+    }
+}
+
+pub fn is_strict_nested_container(node_kind: &str) -> bool {
+    matches!(
+        node_kind,
+        "class_definition"
+            | "class_declaration"
+            | "struct_item"
+            | "enum_item"
+            | "trait_item"
+            | "import_statement"
+            | "import_from_statement"
+            | "use_declaration"
+            | "extern_crate_declaration"
+            | "mod_item"
+    )
+}
 
 pub fn is_rust_pattern_variant_candidate(kind: ParserKind, node: Node<'_>, text: &str) -> bool {
     if kind != ParserKind::Rust {
@@ -230,67 +262,95 @@ fn record_macro_token(node: Node<'_>, bytes: &[u8], out: &mut HashSet<String>) {
         }
         return;
     }
-    if node.kind() == "string_literal" {
+    if matches!(node.kind(), "string_literal" | "raw_string_literal") {
         if let Ok(raw) = node.utf8_text(bytes) {
-            extract_braced_idents(raw, out);
+            for_each_braced_ident(raw, &mut |ident| {
+                out.insert(ident.to_string());
+            });
         }
     }
 }
 
-pub fn extract_braced_idents(raw: &str, out: &mut HashSet<String>) {
-    let bytes = raw.as_bytes();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if bytes[index] != b'{' {
-            index += 1;
+pub fn collect_subtree_identifiers<'a>(
+    root: Node<'a>,
+    bytes: &'a [u8],
+    out: &mut HashSet<&'a str>,
+) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        record_identifier_leaf(node, bytes, out);
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+}
+
+pub fn collect_lexical_outer_identifiers<'a>(
+    file_root: Node<'a>,
+    body_node: Node<'a>,
+    kind: ParserKind,
+    bytes: &'a [u8],
+    out: &mut HashSet<&'a str>,
+) {
+    let ancestor_ids = collect_ancestor_ids(body_node);
+    let mut stack = vec![file_root];
+    while let Some(node) = stack.pop() {
+        if node.id() == body_node.id() {
             continue;
         }
-        if bytes.get(index + 1) == Some(&b'{') {
-            index += 2;
-            continue;
-        }
-        let Some(offset) = bytes[index + 1..].iter().position(|&byte| byte == b'}') else {
-            break;
+        record_identifier_leaf(node, bytes, out);
+        push_outer_scope_children(node, kind, &ancestor_ids, &mut stack);
+    }
+}
+
+fn collect_ancestor_ids(body_node: Node<'_>) -> HashSet<usize> {
+    let mut ids = HashSet::new();
+    let mut current = body_node.parent();
+    while let Some(ancestor) = current {
+        ids.insert(ancestor.id());
+        current = ancestor.parent();
+    }
+    ids
+}
+
+fn push_outer_scope_children<'a>(
+    node: Node<'a>,
+    kind: ParserKind,
+    ancestor_ids: &HashSet<usize>,
+    stack: &mut Vec<Node<'a>>,
+) {
+    let skip_body_id =
+        if is_rename_scope_function(kind, node.kind()) && !ancestor_ids.contains(&node.id()) {
+            node.child_by_field_name("body").map(|body| body.id())
+        } else {
+            None
         };
-        let end = index + 1 + offset;
-        let base = raw[index + 1..end].split(':').next().unwrap_or("").trim();
-        if is_valid_ident_name(base) {
-            out.insert(base.to_string());
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if skip_body_id != Some(child.id()) {
+            stack.push(child);
         }
-        index = end + 1;
     }
-}
-
-fn is_valid_ident_name(candidate: &str) -> bool {
-    let Some(first) = candidate.chars().next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && candidate
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 pub fn collect_all_file_identifiers<'a>(root: Node<'a>, bytes: &'a [u8]) -> HashSet<&'a str> {
     let mut idents = HashSet::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        if matches!(
-            node.kind(),
-            "identifier"
-                | "property_identifier"
-                | "field_identifier"
-                | "shorthand_property_identifier"
-                | "shorthand_property_identifier_pattern"
-                | "shorthand_field_identifier"
-                | "type_identifier"
-        ) {
-            if let Ok(text) = node.utf8_text(bytes) {
-                idents.insert(text);
-            }
-        }
-        let mut cursor = node.walk();
-        stack.extend(node.children(&mut cursor));
-    }
+    collect_subtree_identifiers(root, bytes, &mut idents);
     idents
+}
+
+fn record_identifier_leaf<'a>(node: Node<'a>, bytes: &'a [u8], out: &mut HashSet<&'a str>) {
+    if matches!(
+        node.kind(),
+        "identifier"
+            | "property_identifier"
+            | "field_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "shorthand_field_identifier"
+            | "type_identifier"
+    ) {
+        if let Ok(text) = node.utf8_text(bytes) {
+            out.insert(text);
+        }
+    }
 }

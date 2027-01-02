@@ -11,8 +11,8 @@ use crate::parsers::{
     resolve_source_units, ParserKind,
 };
 use crate::reference_graph::{ImporterHit, ReferenceGraph};
+use crate::rules::ref_scan::{for_each_braced_ident, is_inside_macro};
 
-use super::rename_guards::extract_braced_idents;
 use super::ImpactedFile;
 
 pub struct CallerLookupTarget {
@@ -28,7 +28,7 @@ struct CallerCacheEntry {
 pub fn resolve_off_diff_callers(
     canonical_root: &Path,
     config: &LintConfig,
-    diff_paths: &HashSet<PathBuf>,
+    excluded_callers: &HashSet<PathBuf>,
     targets: &[CallerLookupTarget],
 ) -> io::Result<(Vec<ImporterOutput>, Vec<ImpactedFile>)> {
     if targets.is_empty() {
@@ -45,7 +45,7 @@ pub fn resolve_off_diff_callers(
     let mut kept_hits = Vec::new();
     let mut caller_reasons: BTreeMap<PathBuf, &'static str> = BTreeMap::new();
     for hit in raw_hits {
-        if diff_paths.contains(&hit.caller) {
+        if excluded_callers.contains(&hit.caller) {
             continue;
         }
         let Some(filter_opt) = lookup_sets.target_filters.get(&hit.target) else {
@@ -125,13 +125,31 @@ fn evaluate_caller_hit(
         return Some("imports_modified_file");
     };
     if let Some(symbol_name) = hit.symbol.as_deref() {
-        return symbol_set
-            .contains(symbol_name)
-            .then_some("imports_changed_symbol");
+        if symbol_set.contains(symbol_name) {
+            return Some("imports_changed_symbol");
+        }
+        if !is_target_module_name(&hit.target, symbol_name) {
+            return None;
+        }
     }
     let matches_whole_module =
         has_matching_caller_symbol(canonical_root, &hit.caller, hit.line, symbol_set, cache);
     matches_whole_module.then_some("imports_changed_symbol")
+}
+
+fn is_target_module_name(target: &Path, symbol_name: &str) -> bool {
+    let stem = target
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if matches!(stem, "__init__" | "mod" | "index") {
+        return target
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|dir_name| dir_name == symbol_name);
+    }
+    stem == symbol_name
 }
 
 fn update_caller_reason(
@@ -279,21 +297,16 @@ fn record_token_node(
         }
         return;
     }
-    if kind == ParserKind::Rust && node.kind() == "string_literal" && is_inside_macro(node) {
+    if kind == ParserKind::Rust
+        && matches!(node.kind(), "string_literal" | "raw_string_literal")
+        && is_inside_macro(node)
+    {
         if let Ok(raw) = node.utf8_text(bytes) {
-            extract_braced_idents(raw, tokens);
+            for_each_braced_ident(raw, &mut |ident| {
+                tokens.insert(ident.to_string());
+            });
         }
     }
-}
-
-fn is_inside_macro(mut node: tree_sitter::Node<'_>) -> bool {
-    while let Some(parent) = node.parent() {
-        if parent.kind() == "macro_invocation" {
-            return true;
-        }
-        node = parent;
-    }
-    false
 }
 
 fn is_wildcard_reexport(kind: ParserKind, node: tree_sitter::Node<'_>, bytes: &[u8]) -> bool {

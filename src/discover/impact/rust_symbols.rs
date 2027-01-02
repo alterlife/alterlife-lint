@@ -161,6 +161,7 @@ fn visit_rust_mod<'a>(
         return;
     }
     if let Some(body) = mod_node.child_by_field_name("body") {
+        record_rust_item_header(mod_node, body, item_nodes, state);
         extract_rust_container(body, Some(&next_scope), state);
     } else {
         state.out.module_items.extend(item_nodes);
@@ -186,39 +187,34 @@ fn visit_rust_impl<'a>(
         return;
     };
     let mut extra_callers = Vec::new();
-    if let Some(ref ty_name) = target_type {
-        extra_callers.push(ty_name.clone());
+    if let Some(ref resolved_type) = target_type {
+        extra_callers.push(resolved_type.clone());
     }
-    if let Some(ref tr_name) = trait_name {
-        extra_callers.push(tr_name.clone());
+    if let Some(ref resolved_trait) = trait_name {
+        extra_callers.push(resolved_trait.clone());
     }
     let impl_label =
         build_impl_container_label(scope_prefix, target_type.as_deref(), trait_name.as_deref());
-    let has_non_fn = has_non_fn_impl_members(body, &impl_label, &extra_callers, state);
+    let members_kind = extract_rust_impl_members(body, &impl_label, &extra_callers, state);
     if !state.in_tests {
-        record_rust_impl_header(
-            impl_node,
-            body,
-            item_nodes,
-            has_non_fn || target_type.is_none(),
-            state,
-        );
+        let is_fail_closed =
+            members_kind == ImplMembersKind::HasNonFunctionMembers || target_type.is_none();
+        if is_fail_closed {
+            state.out.module_items.extend(item_nodes);
+        } else {
+            record_rust_item_header(impl_node, body, item_nodes, state);
+        }
     }
 }
 
-fn record_rust_impl_header<'a>(
-    impl_node: Node<'a>,
+fn record_rust_item_header<'a>(
+    item_node: Node<'a>,
     body: Node<'a>,
     mut item_nodes: Vec<Node<'a>>,
-    is_fail_closed: bool,
     state: &mut ExtractState<'a>,
 ) {
-    if is_fail_closed {
-        state.out.module_items.extend(item_nodes);
-        return;
-    }
     item_nodes.pop();
-    for child in non_comment_children(impl_node) {
+    for child in non_comment_children(item_node) {
         if child.id() != body.id() {
             item_nodes.push(child);
         }
@@ -232,8 +228,10 @@ fn build_impl_container_label(
     trait_name: Option<&str>,
 ) -> String {
     let base = match (trait_name, target_type) {
-        (Some(tr), Some(ty)) => format!("impl<{tr} for {ty}>"),
-        (None, Some(ty)) => format!("impl<{ty}>"),
+        (Some(resolved_trait), Some(resolved_type)) => {
+            format!("impl<{resolved_trait} for {resolved_type}>")
+        }
+        (None, Some(resolved_type)) => format!("impl<{resolved_type}>"),
         _ => "impl".to_string(),
     };
     match scope_prefix {
@@ -242,14 +240,20 @@ fn build_impl_container_label(
     }
 }
 
-fn has_non_fn_impl_members<'a>(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImplMembersKind {
+    FunctionsOnly,
+    HasNonFunctionMembers,
+}
+
+fn extract_rust_impl_members<'a>(
     body: Node<'a>,
     impl_label: &str,
     extra_callers: &[String],
     state: &mut ExtractState<'a>,
-) -> bool {
+) -> ImplMembersKind {
     let mut pending_attrs: Vec<Node<'a>> = Vec::new();
-    let mut has_non_fn = false;
+    let mut members_kind = ImplMembersKind::FunctionsOnly;
     for child in non_comment_children(body) {
         if child.kind() == "attribute_item" {
             pending_attrs.push(child);
@@ -279,9 +283,9 @@ fn has_non_fn_impl_members<'a>(
                 continue;
             }
         }
-        has_non_fn = true;
+        members_kind = ImplMembersKind::HasNonFunctionMembers;
     }
-    has_non_fn
+    members_kind
 }
 
 fn extract_rust_base_type_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {

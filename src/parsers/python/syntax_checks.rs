@@ -61,13 +61,32 @@ pub(super) fn is_local_var_binding(node: Node<'_>, parent: Node<'_>) -> bool {
     if parent.kind() == "as_pattern_target" {
         return true;
     }
-    if is_left_target_root(parent.kind()) && is_field_match(parent, "left", node) {
+    if is_left_target_root(parent.kind())
+        && is_field_match(parent, "left", node)
+        && !is_class_body_assignment(parent)
+    {
         return true;
     }
     if is_python_pattern_kind(parent.kind()) {
         return is_local_binding_pattern(parent);
     }
     false
+}
+
+fn is_class_body_assignment(assignment: Node<'_>) -> bool {
+    if assignment.kind() != "assignment" {
+        return false;
+    }
+    let Some(statement) = assignment.parent() else {
+        return false;
+    };
+    let Some(block) = statement.parent() else {
+        return false;
+    };
+    block.kind() == "block"
+        && block
+            .parent()
+            .is_some_and(|owner| owner.kind() == "class_definition")
 }
 
 fn is_field_match(parent: Node<'_>, field: &str, node: Node<'_>) -> bool {
@@ -84,7 +103,7 @@ fn is_local_binding_pattern(node: Node<'_>) -> bool {
     let mut child = node;
     while let Some(parent) = child.parent() {
         if is_left_target_root(parent.kind()) {
-            return is_field_match(parent, "left", child);
+            return is_field_match(parent, "left", child) && !is_class_body_assignment(parent);
         }
         if parent.kind() == "as_pattern_target" {
             return true;

@@ -71,7 +71,8 @@ pub struct NonImpactedFile {
 }
 
 struct AnalysisAccumulator {
-    diff_paths: HashSet<PathBuf>,
+    seen_diff_paths: HashSet<PathBuf>,
+    impacted_modified_paths: HashSet<PathBuf>,
     changed_symbols: Vec<ChangedSymbol>,
     impacted_files: Vec<ImpactedFile>,
     non_impacted_files: Vec<NonImpactedFile>,
@@ -81,7 +82,8 @@ struct AnalysisAccumulator {
 impl AnalysisAccumulator {
     fn new() -> Self {
         Self {
-            diff_paths: HashSet::new(),
+            seen_diff_paths: HashSet::new(),
+            impacted_modified_paths: HashSet::new(),
             changed_symbols: Vec::new(),
             impacted_files: Vec::new(),
             non_impacted_files: Vec::new(),
@@ -117,33 +119,40 @@ pub fn run_impact(options: &ImpactOptions<'_>) -> io::Result<String> {
         config: &config,
         uncommitted: options.uncommitted,
     };
-    let mut acc = AnalysisAccumulator::new();
+    let mut accumulator = AnalysisAccumulator::new();
     for entry in &diff_entries {
-        analyze_diff_entry(entry, &context, &mut acc)?;
+        analyze_diff_entry(entry, &context, &mut accumulator)?;
     }
     for untracked_path in &untracked {
-        analyze_untracked_path(untracked_path, &canonical_root, &config, &mut acc);
+        analyze_untracked_path(untracked_path, &canonical_root, &config, &mut accumulator);
     }
     let (mut off_diff_callers, caller_files) = resolve_off_diff_callers(
         &canonical_root,
         &config,
-        &acc.diff_paths,
-        &acc.caller_targets,
+        &accumulator.impacted_modified_paths,
+        &accumulator.caller_targets,
     )?;
-    acc.impacted_files.extend(caller_files);
+    let caller_path_set: HashSet<String> = caller_files
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    accumulator
+        .non_impacted_files
+        .retain(|entry| !caller_path_set.contains(&entry.path));
+    accumulator.impacted_files.extend(caller_files);
     sort_report_sections(
-        &mut acc.changed_symbols,
-        &mut acc.impacted_files,
-        &mut acc.non_impacted_files,
+        &mut accumulator.changed_symbols,
+        &mut accumulator.impacted_files,
+        &mut accumulator.non_impacted_files,
         &mut off_diff_callers,
     );
     let report = ImpactReport {
         base: base_sha,
         head: head_sha,
         uncommitted: options.uncommitted,
-        changed_symbols: acc.changed_symbols,
-        impacted_files: acc.impacted_files,
-        non_impacted_files: acc.non_impacted_files,
+        changed_symbols: accumulator.changed_symbols,
+        impacted_files: accumulator.impacted_files,
+        non_impacted_files: accumulator.non_impacted_files,
         off_diff_callers,
     };
     serde_json::to_string(&report).map_err(io::Error::other)
@@ -171,36 +180,38 @@ struct ImpactRunContext<'a> {
 fn analyze_diff_entry(
     entry: &GitDiffEntry,
     context: &ImpactRunContext<'_>,
-    acc: &mut AnalysisAccumulator,
+    accumulator: &mut AnalysisAccumulator,
 ) -> io::Result<()> {
-    acc.diff_paths.insert(PathBuf::from(&entry.path));
+    accumulator
+        .seen_diff_paths
+        .insert(PathBuf::from(&entry.path));
     if let Some(ref prior) = entry.prior_path {
-        acc.diff_paths.insert(PathBuf::from(prior));
+        accumulator.seen_diff_paths.insert(PathBuf::from(prior));
     }
     let is_test = is_test_diff_entry(entry, context.canonical_root, context.config);
     if has_non_regular_mode(entry) {
-        push_modified_impact(entry, "non_regular_file", is_test, None, acc);
+        push_modified_impact(entry, "non_regular_file", is_test, accumulator);
         return Ok(());
     }
     if entry.kind != GitChangeKind::Modified {
-        push_modified_impact(entry, "file_structure", is_test, None, acc);
+        push_modified_impact(entry, "file_structure", is_test, accumulator);
         return Ok(());
     }
     if entry.prior_mode != entry.next_mode {
-        push_modified_impact(entry, "mode_changed", is_test, None, acc);
+        push_modified_impact(entry, "mode_changed", is_test, accumulator);
         return Ok(());
     }
-    analyze_modified_regular_file(entry, context, is_test, acc)
+    analyze_modified_regular_file(entry, context, is_test, accumulator)
 }
 
 fn analyze_modified_regular_file(
     entry: &GitDiffEntry,
     context: &ImpactRunContext<'_>,
     is_test: bool,
-    acc: &mut AnalysisAccumulator,
+    accumulator: &mut AnalysisAccumulator,
 ) -> io::Result<()> {
     if context.uncommitted && is_non_regular_on_disk(&context.canonical_root.join(&entry.path)) {
-        push_modified_impact(entry, "non_regular_file", is_test, None, acc);
+        push_modified_impact(entry, "non_regular_file", is_test, accumulator);
         return Ok(());
     }
     let before_bytes = read_git_blob(context.canonical_root, &entry.prior_oid)?;
@@ -210,7 +221,7 @@ fn analyze_modified_regular_file(
         read_git_blob(context.canonical_root, &entry.next_oid)?
     };
     if before_bytes == after_bytes {
-        acc.non_impacted_files.push(NonImpactedFile {
+        accumulator.non_impacted_files.push(NonImpactedFile {
             path: entry.path.clone(),
             reason: "unchanged".to_string(),
         });
@@ -220,7 +231,7 @@ fn analyze_modified_regular_file(
         decode_utf8_if_text(&before_bytes),
         decode_utf8_if_text(&after_bytes),
     ) else {
-        push_modified_impact(entry, "binary_file", is_test, None, acc);
+        push_modified_impact(entry, "binary_file", is_test, accumulator);
         return Ok(());
     };
     let abs_path = context.canonical_root.join(&entry.path);
@@ -237,7 +248,7 @@ fn analyze_modified_regular_file(
             plan.in_tests,
         ),
         plan.in_tests,
-        acc,
+        accumulator,
     );
     Ok(())
 }
@@ -246,29 +257,29 @@ fn apply_source_classification(
     entry: &GitDiffEntry,
     classification: SourceClassification,
     file_in_tests: bool,
-    acc: &mut AnalysisAccumulator,
+    accumulator: &mut AnalysisAccumulator,
 ) {
     match classification {
         SourceClassification::CommentsOrFormatting => {
-            acc.non_impacted_files.push(NonImpactedFile {
+            accumulator.non_impacted_files.push(NonImpactedFile {
                 path: entry.path.clone(),
                 reason: "comments_or_formatting".to_string(),
             });
         }
         SourceClassification::LocalRename => {
-            acc.non_impacted_files.push(NonImpactedFile {
+            accumulator.non_impacted_files.push(NonImpactedFile {
                 path: entry.path.clone(),
                 reason: "local_rename".to_string(),
             });
         }
         SourceClassification::ParseError => {
-            push_modified_impact(entry, "parse_error", file_in_tests, None, acc);
+            push_modified_impact(entry, "parse_error", file_in_tests, accumulator);
         }
         SourceClassification::UnsupportedFile => {
-            push_modified_impact(entry, "unsupported_file", file_in_tests, None, acc);
+            push_modified_impact(entry, "unsupported_file", file_in_tests, accumulator);
         }
         SourceClassification::AstChanged(detail) => {
-            record_ast_changed_file(entry, detail, file_in_tests, acc);
+            record_ast_changed_file(entry, detail, file_in_tests, accumulator);
         }
     }
 }
@@ -277,12 +288,15 @@ fn record_ast_changed_file(
     entry: &GitDiffEntry,
     detail: AstChangeDetail,
     file_in_tests: bool,
-    acc: &mut AnalysisAccumulator,
+    accumulator: &mut AnalysisAccumulator,
 ) {
     let effective_is_test = file_in_tests || detail.only_inline_rust_tests_changed;
     let caller_filter = build_caller_filter(&detail, file_in_tests);
-    acc.changed_symbols.extend(detail.changed_symbols);
-    acc.impacted_files.push(ImpactedFile {
+    accumulator.changed_symbols.extend(detail.changed_symbols);
+    accumulator
+        .impacted_modified_paths
+        .insert(PathBuf::from(&entry.path));
+    accumulator.impacted_files.push(ImpactedFile {
         path: entry.path.clone(),
         role: "modified".to_string(),
         reason: "ast_changed".to_string(),
@@ -291,7 +305,7 @@ fn record_ast_changed_file(
     if detail.only_inline_rust_tests_changed {
         return;
     }
-    acc.caller_targets.push(CallerLookupTarget {
+    accumulator.caller_targets.push(CallerLookupTarget {
         lookup_paths: vec![PathBuf::from(&entry.path)],
         filter_symbols: caller_filter,
     });
@@ -319,13 +333,13 @@ fn analyze_untracked_path(
     relative_path: &str,
     canonical_root: &Path,
     config: &LintConfig,
-    acc: &mut AnalysisAccumulator,
+    accumulator: &mut AnalysisAccumulator,
 ) {
     let relative = PathBuf::from(relative_path);
-    if !acc.diff_paths.insert(relative.clone()) {
+    if !accumulator.seen_diff_paths.insert(relative.clone()) {
         return;
     }
-    let abs_path = context_join(canonical_root, &relative);
+    let abs_path = canonical_root.join(&relative);
     let reason = if is_non_regular_on_disk(&abs_path) {
         "non_regular_file"
     } else {
@@ -334,42 +348,44 @@ fn analyze_untracked_path(
     let is_test = config
         .resolve_file(&abs_path, &path_extension(&abs_path))
         .in_tests;
-    acc.impacted_files.push(ImpactedFile {
+    accumulator.impacted_modified_paths.insert(relative.clone());
+    accumulator.impacted_files.push(ImpactedFile {
         path: relative_path.to_string(),
         role: "modified".to_string(),
         reason: reason.to_string(),
         is_test,
     });
-    acc.caller_targets.push(CallerLookupTarget {
+    accumulator.caller_targets.push(CallerLookupTarget {
         lookup_paths: vec![relative],
         filter_symbols: None,
     });
-}
-
-fn context_join(root: &Path, relative: &Path) -> PathBuf {
-    root.join(relative)
 }
 
 fn push_modified_impact(
     entry: &GitDiffEntry,
     reason: &str,
     is_test: bool,
-    filter_symbols: Option<HashSet<String>>,
-    acc: &mut AnalysisAccumulator,
+    accumulator: &mut AnalysisAccumulator,
 ) {
-    acc.impacted_files.push(ImpactedFile {
+    let current = PathBuf::from(&entry.path);
+    accumulator.impacted_modified_paths.insert(current.clone());
+    accumulator.impacted_files.push(ImpactedFile {
         path: entry.path.clone(),
         role: "modified".to_string(),
         reason: reason.to_string(),
         is_test,
     });
-    let mut lookup_paths = vec![PathBuf::from(&entry.path)];
+    let mut lookup_paths = vec![current];
     if let Some(ref prior) = entry.prior_path {
-        lookup_paths.push(PathBuf::from(prior));
+        let prior_path = PathBuf::from(prior);
+        accumulator
+            .impacted_modified_paths
+            .insert(prior_path.clone());
+        lookup_paths.push(prior_path);
     }
-    acc.caller_targets.push(CallerLookupTarget {
+    accumulator.caller_targets.push(CallerLookupTarget {
         lookup_paths,
-        filter_symbols,
+        filter_symbols: None,
     });
 }
 

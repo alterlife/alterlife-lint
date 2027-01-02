@@ -6,9 +6,10 @@ use crate::parsers::{lint_language_for, LintLanguage, ParserKind};
 
 use super::ast_compare::{is_node_equal_modulo_comments, non_comment_children};
 use super::rename_guards::{
-    collect_all_file_identifiers, collect_python_scope_decls, collect_rust_macro_names,
-    has_dynamic_scope_lookup, is_forbidden_rename_node, is_inside_nested_param_list,
-    is_rust_pattern_variant_candidate,
+    collect_all_file_identifiers, collect_lexical_outer_identifiers, collect_python_scope_decls,
+    collect_rust_macro_names, collect_subtree_identifiers, has_dynamic_scope_lookup,
+    is_forbidden_rename_node, is_inside_nested_param_list, is_rename_scope_function,
+    is_rust_pattern_variant_candidate, is_strict_nested_container,
 };
 
 pub fn is_pure_local_rename(
@@ -97,21 +98,6 @@ fn is_non_function_pair_equal<'a>(
     }
     stack.extend(before_children.into_iter().zip(after_children));
     true
-}
-
-fn is_rename_scope_function(kind: ParserKind, node_kind: &str) -> bool {
-    match kind {
-        ParserKind::Python => node_kind == "function_definition",
-        ParserKind::TypeScript | ParserKind::Tsx | ParserKind::JavaScript => matches!(
-            node_kind,
-            "function_declaration"
-                | "generator_function_declaration"
-                | "function_expression"
-                | "arrow_function"
-                | "method_definition"
-        ),
-        ParserKind::Rust => matches!(node_kind, "function_item" | "closure_expression"),
-    }
 }
 
 fn is_function_scope_rename_only<'a>(
@@ -226,6 +212,13 @@ fn is_valid_body_rename<'a>(
         return false;
     }
     let mut tracker = BodyRenameTracker::new();
+    collect_lexical_outer_identifiers(
+        file_root,
+        before_body,
+        state.kind,
+        state.before_bytes,
+        &mut tracker.forbidden_names,
+    );
     if state.kind == ParserKind::Python {
         collect_python_scope_decls(
             before_body,
@@ -251,6 +244,12 @@ fn is_valid_body_rename<'a>(
         })
 }
 
+enum StrictSubtreeOutcome {
+    NotApplicable,
+    Matched,
+    Mismatch,
+}
+
 fn is_body_pair_valid<'a>(
     before_body: Node<'a>,
     after_body: Node<'a>,
@@ -262,23 +261,46 @@ fn is_body_pair_valid<'a>(
         if before_node.kind() != after_node.kind() {
             return false;
         }
-        if state.kind == ParserKind::Rust && before_node.kind() == "macro_invocation" {
-            if !is_node_equal_modulo_comments(
-                before_node,
-                state.before_bytes,
-                after_node,
-                state.after_bytes,
-            ) {
-                return false;
-            }
-            collect_rust_macro_names(before_node, state.before_bytes, &mut tracker.macro_names);
-            continue;
+        match check_strict_subtree(before_node, after_node, state, tracker) {
+            StrictSubtreeOutcome::Matched => continue,
+            StrictSubtreeOutcome::Mismatch => return false,
+            StrictSubtreeOutcome::NotApplicable => {}
         }
         if !is_body_node_valid(before_node, after_node, state, tracker, &mut stack) {
             return false;
         }
     }
     true
+}
+
+fn check_strict_subtree<'a>(
+    before_node: Node<'a>,
+    after_node: Node<'a>,
+    state: &RenameWalkState<'a>,
+    tracker: &mut BodyRenameTracker<'a>,
+) -> StrictSubtreeOutcome {
+    let is_rust_macro = state.kind == ParserKind::Rust && before_node.kind() == "macro_invocation";
+    if !is_rust_macro && !is_strict_nested_container(before_node.kind()) {
+        return StrictSubtreeOutcome::NotApplicable;
+    }
+    if !is_node_equal_modulo_comments(
+        before_node,
+        state.before_bytes,
+        after_node,
+        state.after_bytes,
+    ) {
+        return StrictSubtreeOutcome::Mismatch;
+    }
+    if is_rust_macro {
+        collect_rust_macro_names(before_node, state.before_bytes, &mut tracker.macro_names);
+    } else {
+        collect_subtree_identifiers(
+            before_node,
+            state.before_bytes,
+            &mut tracker.forbidden_names,
+        );
+    }
+    StrictSubtreeOutcome::Matched
 }
 
 fn is_body_node_valid<'a>(

@@ -42,7 +42,7 @@ fn is_ref_node_kind(kind: &str) -> bool {
     )
 }
 
-fn is_inside_macro(mut node: Node<'_>) -> bool {
+pub(crate) fn is_inside_macro(mut node: Node<'_>) -> bool {
     while let Some(parent) = node.parent() {
         if parent.kind() == "macro_invocation" {
             return true;
@@ -52,7 +52,7 @@ fn is_inside_macro(mut node: Node<'_>) -> bool {
     false
 }
 
-fn for_each_braced_ident(raw: &str, on_ref: &mut impl FnMut(&str)) {
+pub(crate) fn for_each_braced_ident(raw: &str, on_ref: &mut impl FnMut(&str)) {
     let bytes = raw.as_bytes();
     let mut index = 0;
     while index < bytes.len() {

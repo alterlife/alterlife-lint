@@ -527,3 +527,113 @@ fn handles_subdirectory_root_module_level_edits_and_svelte_scripts() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn detects_module_imports_export_aliases_and_comment_edited_callers() {
+    let repo = init_git_repo("module-and-aliases");
+    write_repo_file(
+        &repo,
+        "pkg/auth.py",
+        b"def verify_token(raw):\n    return raw == 'ok'\n",
+    );
+    write_repo_file(
+        &repo,
+        "pkg/caller.py",
+        b"from . import auth\nauth.verify_token('ok')\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/card.ts",
+        b"const Card = () => 1;\nfunction internal() { return 2; }\nexport { internal as publicApi };\nexport default Card;\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/use_alias.ts",
+        b"import { publicApi } from './card';\nexport const aliasVal = publicApi();\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/use_default.ts",
+        b"import CustomCard from './card';\nexport const rendered = CustomCard();\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "pkg/auth.py",
+        b"def verify_token(raw):\n    return raw == 'valid'\n",
+    );
+    write_repo_file(
+        &repo,
+        "pkg/caller.py",
+        b"# Comment edit in caller\nfrom . import auth\nauth.verify_token('ok')\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/card.ts",
+        b"const Card = () => 2;\nfunction internal() { return 3; }\nexport { internal as publicApi };\nexport default Card;\n",
+    );
+    let head = commit_all(&repo, "update module and aliased exports");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    let non_impacted = report["non_impacted_files"].as_array().unwrap();
+    assert!(impacted
+        .iter()
+        .any(|entry| entry["path"] == "pkg/caller.py" && entry["role"] == "caller"));
+    assert!(!non_impacted
+        .iter()
+        .any(|entry| entry["path"] == "pkg/caller.py"));
+    assert!(impacted
+        .iter()
+        .any(|entry| entry["path"] == "src/use_alias.ts" && entry["role"] == "caller"));
+    assert!(impacted
+        .iter()
+        .any(|entry| entry["path"] == "src/use_default.ts" && entry["role"] == "caller"));
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn detects_inline_mod_header_changes_and_semantic_commas() {
+    let repo = init_git_repo("mod-header-commas");
+    write_repo_file(&repo, "src/sparse.js", b"export const items = [];\n");
+    write_repo_file(
+        &repo,
+        "src/sub.py",
+        b"def read(holder, key):\n    return holder[key]\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/mod_vis.rs",
+        b"mod inner { pub fn ping() {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert!(true); }\n}\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(&repo, "src/sparse.js", b"export const items = [,];\n");
+    write_repo_file(
+        &repo,
+        "src/sub.py",
+        b"def read(holder, key):\n    return holder[key,]\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/mod_vis.rs",
+        b"pub mod inner { pub fn ping() {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert_eq!(1, 1); }\n}\n",
+    );
+    let head = commit_all(&repo, "header and semantic comma edits");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted
+        .iter()
+        .any(|entry| entry["path"] == "src/sparse.js" && entry["reason"] == "ast_changed"));
+    assert!(impacted
+        .iter()
+        .any(|entry| entry["path"] == "src/sub.py" && entry["reason"] == "ast_changed"));
+    assert!(impacted
+        .iter()
+        .any(|entry| entry["path"] == "src/mod_vis.rs" && entry["is_test"] == false));
+
+    let _ = fs::remove_dir_all(&repo);
+}

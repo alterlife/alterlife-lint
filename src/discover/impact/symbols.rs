@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tree_sitter::{Node, Tree};
 
@@ -81,29 +81,29 @@ pub fn diff_unit_symbols(
 ) -> UnitSymbolDiff {
     let before_bytes = before.unit.code.as_bytes();
     let after_bytes = after.unit.code.as_bytes();
-    let before_ext = extract_unit(before, file_in_tests);
-    let after_ext = extract_unit(after, file_in_tests);
+    let before_extracted = extract_unit(before, file_in_tests);
+    let after_extracted = extract_unit(after, file_in_tests);
     let module_level_changed = !is_node_slice_equal_modulo_comments(
-        &before_ext.module_items,
+        &before_extracted.module_items,
         before_bytes,
-        &after_ext.module_items,
+        &after_extracted.module_items,
         after_bytes,
     );
     let (mut changed_symbols, extra_caller_symbols, default_export_changed) = compare_symbol_maps(
         relative_path,
-        &before_ext.symbols,
+        &before_extracted.symbols,
         before_bytes,
-        &after_ext.symbols,
+        &after_extracted.symbols,
         after_bytes,
     );
     let module_level_changed = module_level_changed || default_export_changed;
     if !changed_symbols.iter().any(|symbol| symbol.in_tests) {
         let before_mods = TestModSlice {
-            mods: &before_ext.rust_test_mods,
+            mods: &before_extracted.rust_test_mods,
             bytes: before_bytes,
         };
         let after_mods = TestModSlice {
-            mods: &after_ext.rust_test_mods,
+            mods: &after_extracted.rust_test_mods,
             bytes: after_bytes,
         };
         append_changed_rust_test_mods(
@@ -257,18 +257,105 @@ fn extract_python_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
 }
 
 fn extract_script_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
+    let mut default_exports = HashSet::new();
+    let mut export_aliases: HashMap<String, Vec<String>> = HashMap::new();
     for child in non_comment_children(root) {
-        if extract_script_item(child, false, state).is_none() {
+        if extract_script_item(child, state).is_none() {
+            collect_standalone_export_metadata(
+                child,
+                state.bytes,
+                &mut default_exports,
+                &mut export_aliases,
+            );
             state.out.module_items.push(child);
+        }
+    }
+    apply_standalone_export_metadata(&mut state.out.symbols, &default_exports, &export_aliases);
+}
+
+fn collect_standalone_export_metadata(
+    node: Node<'_>,
+    bytes: &[u8],
+    default_exports: &mut HashSet<String>,
+    export_aliases: &mut HashMap<String, Vec<String>>,
+) {
+    if node.kind() != "export_statement" || node.child_by_field_name("source").is_some() {
+        return;
+    }
+    if has_default_keyword(node) {
+        collect_export_default_identifiers(node, bytes, default_exports);
+        return;
+    }
+    let mut cursor = node.walk();
+    let clause = node
+        .children(&mut cursor)
+        .find(|child| child.kind() == "export_clause");
+    if let Some(export_clause) = clause {
+        collect_export_clause_aliases(export_clause, bytes, default_exports, export_aliases);
+    }
+}
+
+fn collect_export_default_identifiers(
+    export_node: Node<'_>,
+    bytes: &[u8],
+    default_exports: &mut HashSet<String>,
+) {
+    let mut stack = vec![export_node];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "identifier" {
+            if let Ok(name) = node.utf8_text(bytes) {
+                default_exports.insert(name.to_string());
+            }
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+}
+
+fn collect_export_clause_aliases(
+    export_clause: Node<'_>,
+    bytes: &[u8],
+    default_exports: &mut HashSet<String>,
+    export_aliases: &mut HashMap<String, Vec<String>>,
+) {
+    let mut cursor = export_clause.walk();
+    for specifier in export_clause.named_children(&mut cursor) {
+        if specifier.kind() != "export_specifier" {
+            continue;
+        }
+        let Some(local_name) = field_text(specifier, "name", bytes) else {
+            continue;
+        };
+        let Some(alias_name) = field_text(specifier, "alias", bytes) else {
+            continue;
+        };
+        if alias_name == "default" {
+            default_exports.insert(local_name.to_string());
+        } else {
+            export_aliases
+                .entry(local_name.to_string())
+                .or_default()
+                .push(alias_name.to_string());
         }
     }
 }
 
-fn extract_script_item<'a>(
-    node: Node<'a>,
-    exported: bool,
-    state: &mut ExtractState<'a>,
-) -> Option<()> {
+fn apply_standalone_export_metadata(
+    symbols: &mut [ExtractedSymbol<'_>],
+    default_exports: &HashSet<String>,
+    export_aliases: &HashMap<String, Vec<String>>,
+) {
+    for symbol in symbols {
+        if default_exports.contains(&symbol.key.name) {
+            symbol.is_default_export = true;
+        }
+        if let Some(aliases) = export_aliases.get(&symbol.key.name) {
+            symbol.extra_caller_symbols.extend(aliases.iter().cloned());
+        }
+    }
+}
+
+fn extract_script_item<'a>(node: Node<'a>, state: &mut ExtractState<'a>) -> Option<()> {
     if node.kind() == "export_statement" {
         if node.child_by_field_name("source").is_some() {
             return None;
@@ -276,7 +363,7 @@ fn extract_script_item<'a>(
         let declaration = node.child_by_field_name("declaration")?;
         return extract_script_declaration(node, declaration, true, state);
     }
-    extract_script_declaration(node, node, exported, state)
+    extract_script_declaration(node, node, false, state)
 }
 
 fn extract_script_declaration<'a>(

@@ -10,7 +10,7 @@ pub mod markdown_frontmatter;
 pub mod markdown_line_refs;
 mod naming_terms;
 pub mod pattern_rules;
-mod ref_scan;
+pub(crate) mod ref_scan;
 pub mod text_encoding;
 pub mod unused_code;
 
