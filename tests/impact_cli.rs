@@ -1000,3 +1000,57 @@ fn preserves_callers_for_dual_and_shorthand_ts_default_exports() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn handles_python_private_helpers_and_top_level_aliases() {
+    let repo = init_git_repo("py-private-and-alias");
+    write_repo_file(&repo, "pkg/__init__.py", b"");
+    write_repo_file(
+        &repo,
+        "pkg/helpers.py",
+        b"def _secret_step(val):\n    return val + 1\n\ndef public_run(val):\n    return _secret_step(val)\n",
+    );
+    write_repo_file(
+        &repo,
+        "pkg/use_helper.py",
+        b"from pkg.helpers import public_run\nRESULT = public_run(1)\n",
+    );
+    write_repo_file(
+        &repo,
+        "pkg/auth.py",
+        b"def verify_token(raw):\n    return raw == 'ok'\n\ncheck_token = verify_token\n",
+    );
+    write_repo_file(
+        &repo,
+        "pkg/use_alias.py",
+        b"from pkg.auth import check_token\nOK = check_token('ok')\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "pkg/helpers.py",
+        b"def _secret_step(val):\n    return val + 2\n\ndef public_run(val):\n    return _secret_step(val)\n",
+    );
+    write_repo_file(
+        &repo,
+        "pkg/auth.py",
+        b"def verify_token(raw):\n    return raw == 'valid'\n\ncheck_token = verify_token\n",
+    );
+    let head = commit_all(&repo, "edit python private helper and aliased function");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "pkg/use_helper.py"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_modified_file"
+    }));
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "pkg/use_alias.py"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_changed_symbol"
+    }));
+
+    let _ = fs::remove_dir_all(&repo);
+}

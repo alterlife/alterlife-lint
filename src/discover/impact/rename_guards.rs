@@ -7,6 +7,13 @@ use crate::rules::ref_scan::for_each_braced_ident;
 
 const PYTHON_DYNAMIC_LOOKUPS: &[&str] = &["locals", "vars", "eval", "exec", "dir"];
 
+pub fn is_restricted_rename_identifier(kind: ParserKind, name: &str) -> bool {
+    matches!(
+        kind,
+        ParserKind::TypeScript | ParserKind::Tsx | ParserKind::JavaScript
+    ) && matches!(name, "arguments" | "eval")
+}
+
 pub fn is_rename_scope_function(kind: ParserKind, node_kind: &str) -> bool {
     match kind {
         ParserKind::Python => node_kind == "function_definition",

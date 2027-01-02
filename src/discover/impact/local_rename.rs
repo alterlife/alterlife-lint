@@ -10,7 +10,7 @@ use super::rename_guards::{
     collect_all_file_identifiers, collect_lexical_outer_identifiers, collect_python_scope_decls,
     collect_rust_macro_names, collect_subtree_identifiers, has_dynamic_scope_lookup,
     is_forbidden_rename_node, is_inside_nested_param_list, is_rename_scope_function,
-    is_rust_pattern_variant_candidate, is_strict_nested_container,
+    is_restricted_rename_identifier, is_rust_pattern_variant_candidate, is_strict_nested_container,
 };
 
 pub fn is_pure_local_rename(
@@ -254,6 +254,7 @@ fn is_valid_body_rename<'a>(
     if tracker.renamed_pairs.is_empty() {
         return false;
     }
+    let kind = state.kind;
     let file_idents = state.file_idents(file_root);
     tracker
         .renamed_pairs
@@ -263,6 +264,8 @@ fn is_valid_body_rename<'a>(
                 && !tracker.forbidden_names.contains(before_name)
                 && !tracker.macro_names.contains(before_name)
                 && !tracker.macro_names.contains(after_name)
+                && !is_restricted_rename_identifier(kind, before_name)
+                && !is_restricted_rename_identifier(kind, after_name)
                 && !file_idents.contains(after_name)
         })
 }

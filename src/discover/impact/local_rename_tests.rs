@@ -186,6 +186,14 @@ fn rejects_unsafe_script_renames() {
             "export function formatDate(opts: Intl.DateTimeFormatOptions) {\n  const Intl = 1;\n  const copy: Intl.DateTimeFormatOptions = opts;\n  return [Intl, copy];\n}\n",
             "export function formatDate(opts: Intl.DateTimeFormatOptions) {\n  const Locale = 1;\n  const copy: Locale.DateTimeFormatOptions = opts;\n  return [Locale, copy];\n}\n",
         ),
+        (
+            "export function compute(limit: number) {\n  const total = limit + 1;\n  return total;\n}\n",
+            "export function compute(limit: number) {\n  const arguments = limit + 1;\n  return arguments;\n}\n",
+        ),
+        (
+            "export function compute(limit: number) {\n  const total = limit + 1;\n  return total;\n}\n",
+            "export function compute(limit: number) {\n  const eval = limit + 1;\n  return eval;\n}\n",
+        ),
     ];
     for (before, after) in ts_cases {
         assert!(
@@ -193,9 +201,30 @@ fn rejects_unsafe_script_renames() {
             "{before}"
         );
     }
-    let with_before = "function calc(scope) {\n  with (scope) {\n    const total = 1;\n    return total;\n  }\n}\n";
-    let with_after = "function calc(scope) {\n  with (scope) {\n    const summed = 1;\n    return summed;\n  }\n}\n";
-    assert!(!is_rename(ParserKind::JavaScript, with_before, with_after));
+}
+
+#[test]
+fn rejects_unsafe_js_and_jsx_renames() {
+    let js_cases = [
+        (
+            "function calc(scope) {\n  with (scope) {\n    const total = 1;\n    return total;\n  }\n}\n",
+            "function calc(scope) {\n  with (scope) {\n    const summed = 1;\n    return summed;\n  }\n}\n",
+        ),
+        (
+            "function calc() {\n  var arguments = 1;\n  return arguments;\n}\n",
+            "function calc() {\n  var summed = 1;\n  return summed;\n}\n",
+        ),
+        (
+            "function calc() {\n  var eval = 1;\n  return eval;\n}\n",
+            "function calc() {\n  var summed = 1;\n  return summed;\n}\n",
+        ),
+    ];
+    for (before, after) in js_cases {
+        assert!(
+            !is_rename(ParserKind::JavaScript, before, after),
+            "{before}"
+        );
+    }
 
     let jsx_before = "export function Card(props: { count: number }) {\n  return <div title={props.count} />;\n}\n";
     let jsx_after = "export function Card(props: { count: number }) {\n  return <div heading={props.count} />;\n}\n";

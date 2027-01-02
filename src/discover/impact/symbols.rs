@@ -215,6 +215,7 @@ fn extract_unit<'a>(parsed: &'a ParsedUnitRef<'a>, file_in_tests: bool) -> UnitE
 }
 
 fn extract_python_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
+    let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
     for child in non_comment_children(root) {
         let target = if child.kind() == "decorated_definition" {
             child.child_by_field_name("definition")
@@ -244,11 +245,52 @@ fn extract_python_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
                 nodes: vec![child],
                 extra_caller_symbols: Vec::new(),
                 declaration_tag: None,
-                broadens_to_module_callers: false,
+                broadens_to_module_callers: name.starts_with('_'),
             });
         } else {
+            collect_python_alias(child, state.bytes, &mut aliases);
             state.out.module_items.push(child);
         }
+    }
+    for symbol in &mut state.out.symbols {
+        if let Some(names) = aliases.get(&symbol.key.name) {
+            symbol.extra_caller_symbols.extend(names.iter().cloned());
+        }
+    }
+}
+
+fn collect_python_alias(node: Node<'_>, bytes: &[u8], aliases: &mut HashMap<String, Vec<String>>) {
+    if node.kind() != "expression_statement" {
+        return;
+    }
+    let Some(mut assignment) = node.named_child(0) else {
+        return;
+    };
+    let mut alias_names = Vec::new();
+    while assignment.kind() == "assignment" {
+        let Some(left) = assignment.child_by_field_name("left") else {
+            return;
+        };
+        let Some(right) = assignment.child_by_field_name("right") else {
+            return;
+        };
+        if left.kind() != "identifier" {
+            return;
+        }
+        let Some(alias_name) = node_text(left, bytes) else {
+            return;
+        };
+        alias_names.push(alias_name.to_string());
+        if right.kind() == "identifier" {
+            if let Some(target_name) = node_text(right, bytes) {
+                aliases
+                    .entry(target_name.to_string())
+                    .or_default()
+                    .extend(alias_names);
+            }
+            return;
+        }
+        assignment = right;
     }
 }
 
