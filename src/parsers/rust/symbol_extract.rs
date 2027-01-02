@@ -24,7 +24,7 @@ fn visit_rust_node(node: Node<'_>, sink: &mut IndexSink<'_>) {
     if node.kind() == "mod_item" {
         extract_external_mod(node, sink);
     }
-    let prev_in_tests = sink.in_tests;
+    let previous_in_tests = sink.in_tests;
     if is_test_module(node, sink.bytes) {
         sink.in_tests = true;
     }
@@ -42,7 +42,7 @@ fn visit_rust_node(node: Node<'_>, sink: &mut IndexSink<'_>) {
     if is_inline_mod {
         sink.inline_mod_depth -= 1;
     }
-    sink.in_tests = prev_in_tests;
+    sink.in_tests = previous_in_tests;
 }
 
 fn rust_symbol_kind(node_kind: &str) -> Option<&'static str> {

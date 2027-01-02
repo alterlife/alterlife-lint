@@ -111,7 +111,7 @@ pub(crate) fn is_test_module(node: Node<'_>, bytes: &[u8]) -> bool {
         if sibling.kind() != "attribute_item" {
             break;
         }
-        if is_cfg_test_attr_item(sibling, bytes) {
+        if is_cfg_test_attribute_item(sibling, bytes) {
             return true;
         }
         previous = sibling.prev_sibling();
@@ -134,9 +134,9 @@ pub(crate) fn is_test_module_attribute(node: Node<'_>, bytes: &[u8]) -> bool {
     false
 }
 
-fn is_cfg_test_attr_item(attr_item: Node<'_>, bytes: &[u8]) -> bool {
-    let mut cursor = attr_item.walk();
-    let Some(attribute) = attr_item
+fn is_cfg_test_attribute_item(attribute_item: Node<'_>, bytes: &[u8]) -> bool {
+    let mut cursor = attribute_item.walk();
+    let Some(attribute) = attribute_item
         .named_children(&mut cursor)
         .find(|child| child.kind() == "attribute")
     else {
@@ -283,7 +283,7 @@ mod doc_only_prod {}
         let tree = parse_source(&RUST, source).unwrap();
         let bytes = source.as_bytes();
         let mut detected_mods = Vec::new();
-        let mut detected_attrs = 0usize;
+        let mut detected_attributes = 0usize;
         let mut cursor = tree.root_node().walk();
         for child in tree.root_node().children(&mut cursor) {
             if is_test_module(child, bytes) {
@@ -295,10 +295,10 @@ mod doc_only_prod {}
                 detected_mods.push(name.to_string());
             }
             if is_test_module_attribute(child, bytes) {
-                detected_attrs += 1;
+                detected_attributes += 1;
             }
         }
         assert_eq!(detected_mods, vec!["direct_tests", "all_tests"]);
-        assert_eq!(detected_attrs, 2);
+        assert_eq!(detected_attributes, 2);
     }
 }

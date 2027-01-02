@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::parsers::ast_hash::hash_ast_node;
+use crate::parsers::ast_hash::hash_symbol_node;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportEntry {
@@ -93,7 +93,7 @@ impl<'a> IndexSink<'a> {
 
     pub fn push_symbol(&mut self, node: Node<'_>, name: String, kind: &str) {
         let ast_hash = if self.compute_symbol_hashes {
-            hash_ast_node(node, self.bytes, false)
+            hash_symbol_node(node, self.bytes)
         } else {
             String::new()
         };

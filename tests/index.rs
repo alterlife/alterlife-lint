@@ -169,31 +169,31 @@ fn hashes_ignore_comments_and_formatting_and_detect_semantic_changes() {
     write_hash_variants(&base_dir, &formatted_dir, &semantic_dir);
 
     let base_entries = run_index_json(&base_dir);
-    let fmt_entries = run_index_json(&formatted_dir);
-    let sem_entries = run_index_json(&semantic_dir);
+    let formatted_entries = run_index_json(&formatted_dir);
+    let semantic_entries = run_index_json(&semantic_dir);
 
     for filename in ["app.py", "app.ts", "app.rs"] {
         let base_item = find_entry(&base_entries, filename);
-        let fmt_item = find_entry(&fmt_entries, filename);
-        let sem_item = find_entry(&sem_entries, filename);
+        let formatted_item = find_entry(&formatted_entries, filename);
+        let semantic_item = find_entry(&semantic_entries, filename);
         assert_eq!(base_item["has_syntax_error"], false);
-        assert_eq!(base_item["ast_hash"], fmt_item["ast_hash"]);
-        assert_ne!(base_item["ast_hash"], sem_item["ast_hash"]);
+        assert_eq!(base_item["ast_hash"], formatted_item["ast_hash"]);
+        assert_ne!(base_item["ast_hash"], semantic_item["ast_hash"]);
         assert_eq!(
             base_item["symbols"][0]["ast_hash"],
-            fmt_item["symbols"][0]["ast_hash"]
+            formatted_item["symbols"][0]["ast_hash"]
         );
         assert_ne!(
             base_item["symbols"][0]["ast_hash"],
-            sem_item["symbols"][0]["ast_hash"]
+            semantic_item["symbols"][0]["ast_hash"]
         );
     }
 
     let base_py = find_entry(&base_entries, "app.py");
-    let sem_py = find_entry(&sem_entries, "app.py");
+    let semantic_py = find_entry(&semantic_entries, "app.py");
     assert_eq!(
         base_py["symbols"][1]["ast_hash"],
-        sem_py["symbols"][1]["ast_hash"]
+        semantic_py["symbols"][1]["ast_hash"]
     );
     assert_eq!(base_py["symbols"][0]["line"], 1);
     assert_eq!(base_py["symbols"][0]["end_line"], 2);
@@ -203,7 +203,7 @@ fn hashes_ignore_comments_and_formatting_and_detect_semantic_changes() {
     }
 }
 
-fn rust_cfg_test_source(prod_val: i32, test_left: i32, test_right: i32) -> String {
+fn rust_cfg_test_source(production_value: i32, test_left: i32, test_right: i32) -> String {
     format!(
         "\
 pub fn add(left: i32, right: i32) -> i32 {{
@@ -212,7 +212,7 @@ pub fn add(left: i32, right: i32) -> i32 {{
 
 #[cfg(not(test))]
 mod prod_extra {{
-    pub fn prod_only() -> i32 {{ {prod_val} }}
+    pub fn prod_only() -> i32 {{ {production_value} }}
 }}
 
 #[cfg(test)]
@@ -412,6 +412,57 @@ fn resolves_test_scope_from_defaults_root_and_config_overrides() {
     assert_eq!(prod_after["is_test"], false);
     assert!(prod_after["non_test_ast_hash"].is_string());
     assert_eq!(prod_after["symbols"][0]["in_tests"], false);
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
+fn index_symbol_hashes(file_path: &Path, source: &str) -> Vec<String> {
+    fs::write(file_path, source).unwrap();
+    let entries = run_index_json(file_path);
+    entries[0]["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| symbol["ast_hash"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn symbol_hashes_capture_decorators_attributes_and_export_modifiers() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-index-symbol-modifiers");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+
+    let py_path = work_dir.join("routes.py");
+    let py_before = index_symbol_hashes(&py_path, "@require_auth\ndef handle():\n    return 1\n");
+    assert_eq!(run_index_json(&py_path)[0]["symbols"][0]["line"], 2);
+    let py_after = index_symbol_hashes(&py_path, "@public_route\ndef handle():\n    return 1\n");
+    assert_ne!(py_before[0], py_after[0]);
+
+    let rs_path = work_dir.join("record.rs");
+    let rs_before = index_symbol_hashes(&rs_path, "#[derive(Debug)]\npub struct Record;\n");
+    let rs_doc_only = index_symbol_hashes(
+        &rs_path,
+        "#[derive(Debug)]\n/// doc note\npub struct Record;\n",
+    );
+    let rs_after = index_symbol_hashes(&rs_path, "#[derive(Debug, Clone)]\npub struct Record;\n");
+    assert_eq!(rs_before[0], rs_doc_only[0]);
+    assert_ne!(rs_before[0], rs_after[0]);
+
+    let ts_path = work_dir.join("mod.ts");
+    let ts_before = index_symbol_hashes(
+        &ts_path,
+        "export default function run() {}\nexport const alpha = 1, beta = 2;\n",
+    );
+    let ts_after = index_symbol_hashes(
+        &ts_path,
+        "export function run() {}\nexport const alpha = 1, beta = 3;\n",
+    );
+    assert_ne!(ts_before[0], ts_after[0]);
+    assert_eq!(ts_before[1], ts_after[1]);
+    assert_ne!(ts_before[2], ts_after[2]);
+    let ts_let = index_symbol_hashes(&ts_path, "let alpha = 1;\n");
+    assert_ne!(ts_before[1], ts_let[0]);
 
     let _ = fs::remove_dir_all(&work_dir);
 }

@@ -160,16 +160,18 @@ fn expand_schedule(block: &[u8; 64]) -> [u32; 64] {
     for (slot, chunk) in schedule.iter_mut().take(16).zip(words) {
         *slot = u32::from_be_bytes(*chunk);
     }
-    for word_idx in 16..64 {
-        let prev_small = schedule[word_idx - 15];
-        let prev_large = schedule[word_idx - 2];
-        let small_zero =
-            prev_small.rotate_right(7) ^ prev_small.rotate_right(18) ^ (prev_small >> 3);
-        let small_one =
-            prev_large.rotate_right(17) ^ prev_large.rotate_right(19) ^ (prev_large >> 10);
-        schedule[word_idx] = schedule[word_idx - 16]
+    for word_index in 16..64 {
+        let previous_small = schedule[word_index - 15];
+        let previous_large = schedule[word_index - 2];
+        let small_zero = previous_small.rotate_right(7)
+            ^ previous_small.rotate_right(18)
+            ^ (previous_small >> 3);
+        let small_one = previous_large.rotate_right(17)
+            ^ previous_large.rotate_right(19)
+            ^ (previous_large >> 10);
+        schedule[word_index] = schedule[word_index - 16]
             .wrapping_add(small_zero)
-            .wrapping_add(schedule[word_idx - 7])
+            .wrapping_add(schedule[word_index - 7])
             .wrapping_add(small_one);
     }
     schedule
@@ -216,6 +218,74 @@ pub fn hash_ast_node(node: Node<'_>, bytes: &[u8], skip_rust_tests: bool) -> Str
     let mut hasher = Sha256::new();
     hash_ast_node_into(node, bytes, skip_rust_tests, &mut hasher);
     hasher.finalize_hex()
+}
+
+pub fn hash_symbol_node(node: Node<'_>, bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    if let Some(parent) = node
+        .parent()
+        .filter(|parent| parent.kind() == "decorated_definition")
+    {
+        hash_ast_node_into(parent, bytes, false, &mut hasher);
+        return hasher.finalize_hex();
+    }
+    hash_preceding_rust_attributes(node, bytes, &mut hasher);
+    hash_enclosing_script_modifiers(node, bytes, &mut hasher);
+    hash_ast_node_into(node, bytes, false, &mut hasher);
+    hasher.finalize_hex()
+}
+
+fn hash_preceding_rust_attributes(node: Node<'_>, bytes: &[u8], hasher: &mut Sha256) {
+    let mut attributes = Vec::new();
+    let mut previous = node.prev_sibling();
+    while let Some(sibling) = previous {
+        if is_comment_kind(sibling.kind()) {
+            previous = sibling.prev_sibling();
+            continue;
+        }
+        if sibling.kind() != "attribute_item" {
+            break;
+        }
+        attributes.push(sibling);
+        previous = sibling.prev_sibling();
+    }
+    for attribute in attributes.into_iter().rev() {
+        hash_ast_node_into(attribute, bytes, false, hasher);
+    }
+}
+
+fn hash_enclosing_script_modifiers(node: Node<'_>, bytes: &[u8], hasher: &mut Sha256) {
+    let binding_declaration = node.parent().filter(|parent| {
+        matches!(
+            parent.kind(),
+            "lexical_declaration" | "variable_declaration"
+        )
+    });
+    let anchor = binding_declaration.unwrap_or(node);
+    if let Some(wrapper) = anchor
+        .parent()
+        .filter(|parent| matches!(parent.kind(), "export_statement" | "ambient_declaration"))
+    {
+        hash_prefix_children(wrapper, anchor.start_byte(), bytes, hasher);
+    }
+    if let Some(declaration) = binding_declaration {
+        let mut cursor = declaration.walk();
+        let before_byte = declaration
+            .children(&mut cursor)
+            .find(|child| child.kind() == "variable_declarator")
+            .map_or(node.start_byte(), |first| first.start_byte());
+        hash_prefix_children(declaration, before_byte, bytes, hasher);
+    }
+}
+
+fn hash_prefix_children(parent: Node<'_>, before_byte: usize, bytes: &[u8], hasher: &mut Sha256) {
+    let mut cursor = parent.walk();
+    for child in parent.children(&mut cursor) {
+        if child.start_byte() >= before_byte {
+            break;
+        }
+        hash_ast_node_into(child, bytes, false, hasher);
+    }
 }
 
 pub fn hash_ast_node_into(
@@ -364,7 +434,7 @@ mod tests {
             empty.as_bytes(),
             false,
         );
-        let ws_hash = hash_ast_node(
+        let whitespace_hash = hash_ast_node(
             parse_source(&RUST, whitespace).unwrap().root_node(),
             whitespace.as_bytes(),
             false,
@@ -374,7 +444,7 @@ mod tests {
             comment_only.as_bytes(),
             false,
         );
-        assert_eq!(empty_hash, ws_hash);
+        assert_eq!(empty_hash, whitespace_hash);
         assert_eq!(empty_hash, comment_hash);
     }
 
