@@ -1,0 +1,392 @@
+use std::collections::{BTreeMap, HashSet};
+
+use tree_sitter::{Node, Tree};
+
+use crate::parsers::symbol_sink::{field_text, node_text};
+use crate::parsers::{lint_language_for, LintLanguage, ParserKind, SourceUnit};
+
+use super::ast_compare::{is_node_slice_equal_modulo_comments, non_comment_children};
+use super::rust_symbols::{append_changed_rust_test_mods, extract_rust_container, TestModSlice};
+use super::ChangedSymbol;
+
+pub struct UnitSymbolDiff {
+    pub changed_symbols: Vec<ChangedSymbol>,
+    pub extra_caller_symbols: HashSet<String>,
+    pub module_level_changed: bool,
+}
+
+pub struct ParsedUnitRef<'a> {
+    pub unit: &'a SourceUnit,
+    pub tree: &'a Tree,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SymbolKey {
+    pub container: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub in_tests: bool,
+}
+
+pub(super) struct ExtractedSymbol<'a> {
+    pub key: SymbolKey,
+    pub line: usize,
+    pub nodes: Vec<Node<'a>>,
+    pub extra_caller_symbols: Vec<String>,
+    pub declaration_tag: Option<&'static str>,
+    pub is_default_export: bool,
+}
+
+pub(super) struct UnitExtraction<'a> {
+    pub symbols: Vec<ExtractedSymbol<'a>>,
+    pub module_items: Vec<Node<'a>>,
+    pub rust_test_mods: Vec<RustTestMod<'a>>,
+}
+
+pub(super) struct RustTestMod<'a> {
+    pub name: String,
+    pub line: usize,
+    pub nodes: Vec<Node<'a>>,
+}
+
+pub(super) struct ExtractState<'a> {
+    pub bytes: &'a [u8],
+    pub line_offset: usize,
+    pub in_tests: bool,
+    pub language: &'static dyn LintLanguage,
+    pub out: UnitExtraction<'a>,
+}
+
+impl<'a> ExtractState<'a> {
+    fn new(kind: ParserKind, bytes: &'a [u8], line_offset: usize, in_tests: bool) -> Self {
+        Self {
+            bytes,
+            line_offset,
+            in_tests,
+            language: lint_language_for(kind),
+            out: UnitExtraction {
+                symbols: Vec::new(),
+                module_items: Vec::new(),
+                rust_test_mods: Vec::new(),
+            },
+        }
+    }
+}
+
+pub fn diff_unit_symbols(
+    relative_path: &str,
+    before: &ParsedUnitRef<'_>,
+    after: &ParsedUnitRef<'_>,
+    file_in_tests: bool,
+) -> UnitSymbolDiff {
+    let before_bytes = before.unit.code.as_bytes();
+    let after_bytes = after.unit.code.as_bytes();
+    let before_ext = extract_unit(before, file_in_tests);
+    let after_ext = extract_unit(after, file_in_tests);
+    let module_level_changed = !is_node_slice_equal_modulo_comments(
+        &before_ext.module_items,
+        before_bytes,
+        &after_ext.module_items,
+        after_bytes,
+    );
+    let (mut changed_symbols, extra_caller_symbols, default_export_changed) = compare_symbol_maps(
+        relative_path,
+        &before_ext.symbols,
+        before_bytes,
+        &after_ext.symbols,
+        after_bytes,
+    );
+    let module_level_changed = module_level_changed || default_export_changed;
+    if !changed_symbols.iter().any(|symbol| symbol.in_tests) {
+        let before_mods = TestModSlice {
+            mods: &before_ext.rust_test_mods,
+            bytes: before_bytes,
+        };
+        let after_mods = TestModSlice {
+            mods: &after_ext.rust_test_mods,
+            bytes: after_bytes,
+        };
+        append_changed_rust_test_mods(
+            relative_path,
+            &before_mods,
+            &after_mods,
+            &mut changed_symbols,
+        );
+    }
+    UnitSymbolDiff {
+        changed_symbols,
+        extra_caller_symbols,
+        module_level_changed,
+    }
+}
+
+fn compare_symbol_maps(
+    relative_path: &str,
+    before_symbols: &[ExtractedSymbol<'_>],
+    before_bytes: &[u8],
+    after_symbols: &[ExtractedSymbol<'_>],
+    after_bytes: &[u8],
+) -> (Vec<ChangedSymbol>, HashSet<String>, bool) {
+    let before_map = group_symbols(before_symbols);
+    let after_map = group_symbols(after_symbols);
+    let mut all_keys = BTreeMap::new();
+    for key in before_map.keys().chain(after_map.keys()) {
+        all_keys.insert(key.clone(), ());
+    }
+    let mut changed_symbols = Vec::new();
+    let mut extra_caller_symbols = HashSet::new();
+    let mut default_export_changed = false;
+    for key in all_keys.into_keys() {
+        let before_group = before_map.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        let after_group = after_map.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        if is_symbol_group_equal(before_group, before_bytes, after_group, after_bytes) {
+            continue;
+        }
+        let line = after_group
+            .first()
+            .or_else(|| before_group.first())
+            .map_or(1, |entry| entry.line);
+        changed_symbols.push(ChangedSymbol {
+            path: relative_path.to_string(),
+            name: key.name,
+            kind: key.kind,
+            line,
+            in_tests: key.in_tests,
+        });
+        for entry in before_group.iter().chain(after_group.iter()) {
+            extra_caller_symbols.extend(entry.extra_caller_symbols.iter().cloned());
+            if entry.is_default_export {
+                default_export_changed = true;
+            }
+        }
+    }
+    (
+        changed_symbols,
+        extra_caller_symbols,
+        default_export_changed,
+    )
+}
+
+fn group_symbols<'a>(
+    symbols: &'a [ExtractedSymbol<'a>],
+) -> BTreeMap<SymbolKey, Vec<&'a ExtractedSymbol<'a>>> {
+    let mut grouped: BTreeMap<SymbolKey, Vec<&'a ExtractedSymbol<'a>>> = BTreeMap::new();
+    for symbol in symbols {
+        grouped.entry(symbol.key.clone()).or_default().push(symbol);
+    }
+    grouped
+}
+
+fn is_symbol_group_equal(
+    before_group: &[&ExtractedSymbol<'_>],
+    before_bytes: &[u8],
+    after_group: &[&ExtractedSymbol<'_>],
+    after_bytes: &[u8],
+) -> bool {
+    if before_group.len() != after_group.len() {
+        return false;
+    }
+    before_group
+        .iter()
+        .zip(after_group.iter())
+        .all(|(before_sym, after_sym)| {
+            before_sym.declaration_tag == after_sym.declaration_tag
+                && is_node_slice_equal_modulo_comments(
+                    &before_sym.nodes,
+                    before_bytes,
+                    &after_sym.nodes,
+                    after_bytes,
+                )
+        })
+}
+
+fn extract_unit<'a>(parsed: &'a ParsedUnitRef<'a>, file_in_tests: bool) -> UnitExtraction<'a> {
+    let mut state = ExtractState::new(
+        parsed.unit.kind,
+        parsed.unit.code.as_bytes(),
+        parsed.unit.line_offset,
+        file_in_tests,
+    );
+    let root = parsed.tree.root_node();
+    match parsed.unit.kind {
+        ParserKind::Python => extract_python_unit(root, &mut state),
+        ParserKind::TypeScript | ParserKind::Tsx | ParserKind::JavaScript => {
+            extract_script_unit(root, &mut state);
+        }
+        ParserKind::Rust => extract_rust_container(root, None, &mut state),
+    }
+    state.out
+}
+
+fn extract_python_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
+    for child in non_comment_children(root) {
+        let target = if child.kind() == "decorated_definition" {
+            child.child_by_field_name("definition")
+        } else {
+            Some(child)
+        };
+        let Some(declaration) = target else {
+            state.out.module_items.push(child);
+            continue;
+        };
+        let sym_kind = match declaration.kind() {
+            "function_definition" => Some("function"),
+            "class_definition" => Some("class"),
+            _ => None,
+        };
+        if let (Some(kind_label), Some(name)) =
+            (sym_kind, field_text(declaration, "name", state.bytes))
+        {
+            state.out.symbols.push(ExtractedSymbol {
+                key: SymbolKey {
+                    container: None,
+                    name: name.to_string(),
+                    kind: kind_label.to_string(),
+                    in_tests: state.in_tests,
+                },
+                line: declaration.start_position().row + 1 + state.line_offset,
+                nodes: vec![child],
+                extra_caller_symbols: Vec::new(),
+                declaration_tag: None,
+                is_default_export: false,
+            });
+        } else {
+            state.out.module_items.push(child);
+        }
+    }
+}
+
+fn extract_script_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
+    for child in non_comment_children(root) {
+        if extract_script_item(child, false, state).is_none() {
+            state.out.module_items.push(child);
+        }
+    }
+}
+
+fn extract_script_item<'a>(
+    node: Node<'a>,
+    exported: bool,
+    state: &mut ExtractState<'a>,
+) -> Option<()> {
+    if node.kind() == "export_statement" {
+        if node.child_by_field_name("source").is_some() {
+            return None;
+        }
+        let declaration = node.child_by_field_name("declaration")?;
+        return extract_script_declaration(node, declaration, true, state);
+    }
+    extract_script_declaration(node, node, exported, state)
+}
+
+fn extract_script_declaration<'a>(
+    wrapper: Node<'a>,
+    declaration: Node<'a>,
+    exported: bool,
+    state: &mut ExtractState<'a>,
+) -> Option<()> {
+    if let Some(kind_label) = script_decl_kind(declaration.kind()) {
+        let name = field_text(declaration, "name", state.bytes)?;
+        let is_default_export = exported && has_default_keyword(wrapper);
+        state.out.symbols.push(ExtractedSymbol {
+            key: SymbolKey {
+                container: None,
+                name: name.to_string(),
+                kind: kind_label.to_string(),
+                in_tests: state.in_tests,
+            },
+            line: declaration.start_position().row + 1 + state.line_offset,
+            nodes: vec![wrapper],
+            extra_caller_symbols: Vec::new(),
+            declaration_tag: None,
+            is_default_export,
+        });
+        return Some(());
+    }
+    if matches!(
+        declaration.kind(),
+        "lexical_declaration" | "variable_declaration"
+    ) {
+        return extract_script_variables(declaration, exported, state);
+    }
+    None
+}
+
+fn script_decl_kind(node_kind: &str) -> Option<&'static str> {
+    match node_kind {
+        "function_declaration" | "generator_function_declaration" => Some("function"),
+        "class_declaration" => Some("class"),
+        "interface_declaration" => Some("interface"),
+        "type_alias_declaration" => Some("type"),
+        "enum_declaration" => Some("enum"),
+        _ => None,
+    }
+}
+
+fn extract_script_variables<'a>(
+    declaration: Node<'a>,
+    exported: bool,
+    state: &mut ExtractState<'a>,
+) -> Option<()> {
+    let mut cursor = declaration.walk();
+    let declarators: Vec<Node<'a>> = declaration
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "variable_declarator")
+        .collect();
+    if declarators.is_empty() {
+        return None;
+    }
+    let all_simple = declarators.iter().all(|entry| {
+        entry
+            .child_by_field_name("name")
+            .is_some_and(|name_node| name_node.kind() == "identifier")
+    });
+    if !all_simple {
+        return None;
+    }
+    let keyword_tag = script_var_tag(declaration, exported);
+    for declarator in declarators {
+        let name_node = declarator.child_by_field_name("name")?;
+        let name = node_text(name_node, state.bytes)?;
+        let is_fn = declarator
+            .child_by_field_name("value")
+            .is_some_and(|rhs| matches!(rhs.kind(), "arrow_function" | "function_expression"));
+        state.out.symbols.push(ExtractedSymbol {
+            key: SymbolKey {
+                container: None,
+                name: name.to_string(),
+                kind: if is_fn { "function" } else { "const" }.to_string(),
+                in_tests: state.in_tests,
+            },
+            line: declarator.start_position().row + 1 + state.line_offset,
+            nodes: vec![declarator],
+            extra_caller_symbols: Vec::new(),
+            declaration_tag: Some(keyword_tag),
+            is_default_export: false,
+        });
+    }
+    Some(())
+}
+
+fn has_default_keyword(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    let found = node
+        .children(&mut cursor)
+        .any(|child| child.kind() == "default");
+    found
+}
+
+fn script_var_tag(declaration: Node<'_>, exported: bool) -> &'static str {
+    let keyword = declaration
+        .child(0)
+        .map(|first| first.kind())
+        .unwrap_or("const");
+    match (exported, keyword) {
+        (true, "const") => "export_const",
+        (true, "let") => "export_let",
+        (true, _) => "export_var",
+        (false, "const") => "const",
+        (false, "let") => "let",
+        (false, _) => "var",
+    }
+}

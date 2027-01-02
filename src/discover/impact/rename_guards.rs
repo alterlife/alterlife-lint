@@ -1,0 +1,296 @@
+use std::collections::HashSet;
+
+use tree_sitter::Node;
+
+use crate::parsers::ParserKind;
+
+const PYTHON_DYNAMIC_LOOKUPS: &[&str] = &["locals", "vars", "eval", "exec", "dir"];
+
+pub fn is_rust_pattern_variant_candidate(kind: ParserKind, node: Node<'_>, text: &str) -> bool {
+    if kind != ParserKind::Rust {
+        return false;
+    }
+    let starts_upper = text
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_uppercase());
+    if !starts_upper {
+        return false;
+    }
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if matches!(parent.kind(), "match_pattern" | "let_condition") {
+            return true;
+        }
+        if matches!(parent.kind(), "let_declaration" | "for_expression") {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
+pub fn is_inside_nested_param_list(node: Node<'_>) -> bool {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if matches!(
+            parent.kind(),
+            "parameters" | "formal_parameters" | "lambda_parameters" | "closure_parameters"
+        ) {
+            return true;
+        }
+        if matches!(
+            parent.kind(),
+            "block" | "statement_block" | "module" | "program" | "source_file"
+        ) {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
+pub fn is_forbidden_rename_node(kind: ParserKind, node: Node<'_>) -> bool {
+    if matches!(
+        node.kind(),
+        "property_identifier"
+            | "field_identifier"
+            | "shorthand_property_identifier"
+            | "shorthand_property_identifier_pattern"
+            | "shorthand_field_identifier"
+            | "type_identifier"
+    ) {
+        return true;
+    }
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match kind {
+        ParserKind::Python => is_python_forbidden_position(node, parent),
+        ParserKind::TypeScript | ParserKind::Tsx | ParserKind::JavaScript => {
+            is_script_forbidden_position(node, parent)
+        }
+        ParserKind::Rust => is_rust_forbidden_position(node, parent),
+    }
+}
+
+fn is_python_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
+    match parent.kind() {
+        "attribute" => is_field(parent, "attribute", node),
+        "keyword_argument" => is_field(parent, "name", node),
+        "lambda_parameters" => true,
+        "interpolation" => has_child_kind(parent, "="),
+        _ => false,
+    }
+}
+
+fn is_script_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
+    match parent.kind() {
+        "member_expression" => is_field(parent, "property", node),
+        "pair" | "pair_pattern" => is_field(parent, "key", node),
+        "shorthand_property_identifier"
+        | "shorthand_property_identifier_pattern"
+        | "jsx_opening_element"
+        | "jsx_closing_element"
+        | "jsx_self_closing_element"
+        | "jsx_attribute"
+        | "labeled_statement" => true,
+        "arrow_function" => is_field(parent, "parameter", node),
+        _ => false,
+    }
+}
+
+fn is_rust_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
+    match parent.kind() {
+        "field_expression" | "field_initializer" => is_field(parent, "field", node),
+        "field_pattern" => is_field(parent, "name", node),
+        "shorthand_field_initializer"
+        | "shorthand_field_identifier"
+        | "scoped_identifier"
+        | "scoped_type_identifier"
+        | "closure_parameters" => true,
+        _ => false,
+    }
+}
+
+fn is_field(parent: Node<'_>, field: &str, node: Node<'_>) -> bool {
+    parent
+        .child_by_field_name(field)
+        .is_some_and(|target| target.id() == node.id())
+}
+
+fn has_child_kind(node: Node<'_>, target_kind: &str) -> bool {
+    let mut cursor = node.walk();
+    let found = node
+        .children(&mut cursor)
+        .any(|child| child.kind() == target_kind);
+    found
+}
+
+pub fn has_dynamic_scope_lookup(kind: ParserKind, body: Node<'_>, bytes: &[u8]) -> bool {
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        let triggers = match kind {
+            ParserKind::Python => is_python_dynamic_lookup(node, bytes),
+            ParserKind::TypeScript | ParserKind::Tsx | ParserKind::JavaScript => {
+                is_script_dynamic_lookup(node, bytes)
+            }
+            ParserKind::Rust => false,
+        };
+        if triggers {
+            return true;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+    false
+}
+
+fn is_python_dynamic_lookup(node: Node<'_>, bytes: &[u8]) -> bool {
+    if node.kind() != "call" {
+        return false;
+    }
+    let Some(callee) = node.child_by_field_name("function") else {
+        return false;
+    };
+    let name_node = match callee.kind() {
+        "identifier" => Some(callee),
+        "attribute" => callee.child_by_field_name("attribute"),
+        _ => None,
+    };
+    name_node
+        .and_then(|target| target.utf8_text(bytes).ok())
+        .is_some_and(|name| PYTHON_DYNAMIC_LOOKUPS.contains(&name))
+}
+
+fn is_script_dynamic_lookup(node: Node<'_>, bytes: &[u8]) -> bool {
+    if node.kind() == "with_statement" {
+        return true;
+    }
+    if node.kind() != "call_expression" {
+        return false;
+    }
+    let Some(callee) = node.child_by_field_name("function") else {
+        return false;
+    };
+    let name_node = match callee.kind() {
+        "identifier" => Some(callee),
+        "member_expression" => callee.child_by_field_name("property"),
+        _ => None,
+    };
+    name_node
+        .and_then(|target| target.utf8_text(bytes).ok())
+        .is_some_and(|name| name == "eval")
+}
+
+pub fn collect_python_scope_decls<'a>(
+    body: Node<'a>,
+    bytes: &'a [u8],
+    disallowed: &mut HashSet<&'a str>,
+) {
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        if matches!(node.kind(), "global_statement" | "nonlocal_statement") {
+            collect_ident_children(node, bytes, disallowed);
+            continue;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+}
+
+fn collect_ident_children<'a>(
+    statement: Node<'a>,
+    bytes: &'a [u8],
+    disallowed: &mut HashSet<&'a str>,
+) {
+    let mut cursor = statement.walk();
+    for child in statement.named_children(&mut cursor) {
+        if child.kind() == "identifier" {
+            if let Ok(name) = child.utf8_text(bytes) {
+                disallowed.insert(name);
+            }
+        }
+    }
+}
+
+pub fn collect_rust_macro_names(macro_node: Node<'_>, bytes: &[u8], out: &mut HashSet<String>) {
+    let mut stack = vec![macro_node];
+    while let Some(node) = stack.pop() {
+        record_macro_token(node, bytes, out);
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+}
+
+fn record_macro_token(node: Node<'_>, bytes: &[u8], out: &mut HashSet<String>) {
+    if matches!(node.kind(), "identifier" | "type_identifier") {
+        if let Ok(text) = node.utf8_text(bytes) {
+            out.insert(text.to_string());
+        }
+        return;
+    }
+    if node.kind() == "string_literal" {
+        if let Ok(raw) = node.utf8_text(bytes) {
+            extract_braced_idents(raw, out);
+        }
+    }
+}
+
+pub fn extract_braced_idents(raw: &str, out: &mut HashSet<String>) {
+    let bytes = raw.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] != b'{' {
+            index += 1;
+            continue;
+        }
+        if bytes.get(index + 1) == Some(&b'{') {
+            index += 2;
+            continue;
+        }
+        let Some(offset) = bytes[index + 1..].iter().position(|&byte| byte == b'}') else {
+            break;
+        };
+        let end = index + 1 + offset;
+        let base = raw[index + 1..end].split(':').next().unwrap_or("").trim();
+        if is_valid_ident_name(base) {
+            out.insert(base.to_string());
+        }
+        index = end + 1;
+    }
+}
+
+fn is_valid_ident_name(candidate: &str) -> bool {
+    let Some(first) = candidate.chars().next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && candidate
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+pub fn collect_all_file_identifiers<'a>(root: Node<'a>, bytes: &'a [u8]) -> HashSet<&'a str> {
+    let mut idents = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if matches!(
+            node.kind(),
+            "identifier"
+                | "property_identifier"
+                | "field_identifier"
+                | "shorthand_property_identifier"
+                | "shorthand_property_identifier_pattern"
+                | "shorthand_field_identifier"
+                | "type_identifier"
+        ) {
+            if let Ok(text) = node.utf8_text(bytes) {
+                idents.insert(text);
+            }
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+    idents
+}

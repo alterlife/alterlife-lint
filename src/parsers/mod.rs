@@ -111,6 +111,10 @@ pub trait LintLanguage: SyntaxGrammar {
     fn syntax(&self) -> &'static SyntaxKinds;
     fn is_binding_identifier(&self, node: Node<'_>, parent: Node<'_>) -> bool;
 
+    fn is_local_var_binding(&self, _node: Node<'_>, _parent: Node<'_>) -> bool {
+        false
+    }
+
     fn is_binding_identifier_node(&self, node: Node<'_>) -> bool {
         if !matches!(
             node.kind(),

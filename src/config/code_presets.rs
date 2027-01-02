@@ -5,9 +5,11 @@ use crate::parsers::{code_extensions, is_code_extension};
 
 const TEST_FILE_GLOBS: &[&str] = &[
     "**/tests/**",
+    "**/__tests__/**",
     "**/tests.rs",
     "**/*_test.rs",
     "**/*_test.py",
+    "**/*_test.go",
     "**/*.test.*",
     "**/*.spec.*",
     "**/test_*",

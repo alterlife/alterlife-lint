@@ -50,6 +50,63 @@ pub(super) fn is_binding_identifier(node: Node<'_>, parent: Node<'_>) -> bool {
         .is_some_and(|target| target.id() == node.id())
 }
 
+pub(super) fn is_local_var_binding(node: Node<'_>, parent: Node<'_>) -> bool {
+    if node.kind() != "identifier" {
+        return false;
+    }
+    if is_rust_local_root(node, parent) {
+        return true;
+    }
+    is_in_rust_local_pattern(node, parent)
+}
+
+fn is_rust_local_root(child: Node<'_>, parent: Node<'_>) -> bool {
+    match parent.kind() {
+        "let_declaration" | "let_condition" | "for_expression" | "match_arm" => {
+            is_field_match(parent, "pattern", child)
+        }
+        _ => false,
+    }
+}
+
+fn is_field_match(parent: Node<'_>, field: &str, node: Node<'_>) -> bool {
+    parent
+        .child_by_field_name(field)
+        .is_some_and(|target| target.id() == node.id())
+}
+
+fn is_in_rust_local_pattern(node: Node<'_>, first_parent: Node<'_>) -> bool {
+    let mut child = node;
+    let mut current = first_parent;
+    loop {
+        if !is_rust_pattern_step(child, current) {
+            return false;
+        }
+        let Some(next_parent) = current.parent() else {
+            return false;
+        };
+        if is_rust_local_root(current, next_parent) {
+            return true;
+        }
+        child = current;
+        current = next_parent;
+    }
+}
+
+fn is_rust_pattern_step(child: Node<'_>, parent: Node<'_>) -> bool {
+    match parent.kind() {
+        "mut_pattern" | "ref_pattern" | "reference_pattern" | "tuple_pattern" | "slice_pattern"
+        | "or_pattern" | "struct_pattern" => true,
+        "match_pattern" => !is_field_match(parent, "condition", child),
+        "tuple_struct_pattern" => !is_field_match(parent, "type", child),
+        "field_pattern" => is_field_match(parent, "pattern", child),
+        "captured_pattern" => parent
+            .named_child(0)
+            .is_some_and(|first| first.id() == child.id()),
+        _ => false,
+    }
+}
+
 pub(super) fn is_suppressed_attr(node: Node<'_>, bytes: &[u8]) -> bool {
     if !matches!(node.kind(), "attribute_item" | "inner_attribute_item") {
         return false;
@@ -181,5 +238,85 @@ fn run_checks() {}
             stack.extend(node.children(&mut cursor));
         }
         assert_eq!(allows, 4);
+    }
+
+    fn collect_rust_locals_and_kinds(source: &str) -> (Vec<String>, Vec<String>) {
+        let tree = parse_source(&RUST, source).unwrap();
+        assert!(!tree.root_node().has_error());
+        let bytes = source.as_bytes();
+        let mut local_bindings = Vec::new();
+        let mut node_kinds = Vec::new();
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            node_kinds.push(node.kind().to_string());
+            if node.kind() == "identifier"
+                && node
+                    .parent()
+                    .is_some_and(|parent| is_local_var_binding(node, parent))
+            {
+                local_bindings.push(node.utf8_text(bytes).unwrap().to_string());
+            }
+            let mut cursor = node.walk();
+            stack.extend(node.children(&mut cursor));
+        }
+        (local_bindings, node_kinds)
+    }
+
+    #[test]
+    fn identifies_rust_local_var_bindings_and_shorthand_node_kinds() {
+        let source = "\
+struct User { name: String, role: String }
+fn run_task(param_one: usize, mut param_two: usize) -> usize {
+    let direct_var = param_one + param_two;
+    let mut mutable_var = direct_var;
+    let (tuple_first, &tuple_second) = (1, &2);
+    let [slice_first, slice_second] = [1, 2];
+    let User { name: renamed_name, role } = User { name: String::new(), role: String::new() };
+    let _built = User { name: renamed_name, role };
+    for loop_elem in [1, 2] {
+        mutable_var += loop_elem;
+    }
+    if let Some(if_let_val) = Some(1) {
+        mutable_var += if_let_val;
+    }
+    while let Some(while_val) = None::<usize> {
+        mutable_var += while_val;
+    }
+    match Some(1usize) {
+        Some(matched_val @ 1..=5) => mutable_var + matched_val,
+        Some(other_val) => other_val,
+        None => 0,
+    }
+}
+";
+        let (local_bindings, node_kinds) = collect_rust_locals_and_kinds(source);
+        assert!(node_kinds
+            .iter()
+            .any(|kind| kind == "shorthand_field_initializer"));
+        assert!(node_kinds
+            .iter()
+            .any(|kind| kind == "shorthand_field_identifier"));
+        assert!(node_kinds.iter().any(|kind| kind == "field_identifier"));
+        let expected = [
+            "direct_var",
+            "mutable_var",
+            "tuple_first",
+            "tuple_second",
+            "slice_first",
+            "slice_second",
+            "renamed_name",
+            "loop_elem",
+            "if_let_val",
+            "while_val",
+            "matched_val",
+            "other_val",
+        ];
+        assert!(expected
+            .iter()
+            .all(|name| local_bindings.iter().any(|found| found == name)));
+        let excluded = ["run_task", "param_one", "param_two", "role", "name"];
+        assert!(excluded
+            .iter()
+            .all(|name| !local_bindings.iter().any(|found| found == name)));
     }
 }

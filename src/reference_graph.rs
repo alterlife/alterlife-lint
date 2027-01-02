@@ -284,7 +284,20 @@ impl ReferenceGraph {
                 target_set.insert(relative);
             }
         }
-        Ok(self.collect_sorted_hits(&target_set))
+        Ok(self.collect_sorted_hits(&target_set, &HashSet::new()))
+    }
+
+    pub fn find_importers_for_relative_paths(
+        &self,
+        target_paths: &HashSet<PathBuf>,
+        virtual_code_files: &HashSet<PathBuf>,
+    ) -> Vec<ImporterHit> {
+        let target_set: HashSet<PathBuf> = target_paths
+            .iter()
+            .filter(|path| is_supported_code_file(path))
+            .cloned()
+            .collect();
+        self.collect_sorted_hits(&target_set, virtual_code_files)
     }
 
     pub fn find_uncited_importers(&self, cited_files: &HashSet<PathBuf>) -> Vec<ImporterHit> {
@@ -295,7 +308,7 @@ impl ReferenceGraph {
             .collect();
         let mut deduped = Vec::new();
         let mut seen_pairs = HashSet::new();
-        for hit in self.collect_sorted_hits(&target_set) {
+        for hit in self.collect_sorted_hits(&target_set, &HashSet::new()) {
             let key = (hit.target.clone(), hit.caller.clone());
             if seen_pairs.insert(key) {
                 deduped.push(hit);
@@ -304,12 +317,28 @@ impl ReferenceGraph {
         deduped
     }
 
-    fn collect_sorted_hits(&self, target_set: &HashSet<PathBuf>) -> Vec<ImporterHit> {
+    fn collect_sorted_hits(
+        &self,
+        target_set: &HashSet<PathBuf>,
+        virtual_code_files: &HashSet<PathBuf>,
+    ) -> Vec<ImporterHit> {
         if target_set.is_empty() {
             return Vec::new();
         }
+        let merged_code_files;
+        let code_files = if virtual_code_files.is_empty() {
+            &self.code_files
+        } else {
+            merged_code_files = self
+                .code_files
+                .iter()
+                .chain(virtual_code_files.iter())
+                .cloned()
+                .collect();
+            &merged_code_files
+        };
         let layout = WorkspaceLayout {
-            code_files: &self.code_files,
+            code_files,
             rust_crate_roots: &self.rust_crate_roots,
             python_project_roots: &self.python_project_roots,
             python_src_projects: &self.python_src_projects,

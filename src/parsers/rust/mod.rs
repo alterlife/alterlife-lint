@@ -65,6 +65,10 @@ impl LintLanguage for Rust {
         syntax_checks::is_binding_identifier(node, parent)
     }
 
+    fn is_local_var_binding(&self, node: Node<'_>, parent: Node<'_>) -> bool {
+        syntax_checks::is_local_var_binding(node, parent)
+    }
+
     fn loop_header_field(&self, loop_kind: &str) -> Option<&'static str> {
         (loop_kind == "for_expression").then_some("pattern")
     }

@@ -1,0 +1,213 @@
+use crate::parsers::{lint_language_for, parse_source, ParserKind};
+
+use super::is_pure_local_rename;
+
+fn is_rename(kind: ParserKind, before: &str, after: &str) -> bool {
+    let language = lint_language_for(kind);
+    let before_tree = parse_source(language, before).unwrap();
+    let after_tree = parse_source(language, after).unwrap();
+    assert!(!before_tree.root_node().has_error(), "before parse error");
+    assert!(!after_tree.root_node().has_error(), "after parse error");
+    is_pure_local_rename(
+        kind,
+        &before_tree,
+        before.as_bytes(),
+        &after_tree,
+        after.as_bytes(),
+    )
+}
+
+#[test]
+fn allows_valid_python_local_renames() {
+    let cases = [
+        (
+            "def compute(limit: int) -> int:\n    total = limit + 1\n    return total * 2\n",
+            "def compute(limit: int) -> int:\n    summed = limit + 1\n    return summed * 2\n",
+        ),
+        (
+            "def scan(pairs):\n    for left, right in pairs:\n        if (seen := left + right):\n            return seen\n",
+            "def scan(pairs):\n    for first, second in pairs:\n        if (found := first + second):\n            return found\n",
+        ),
+        (
+            "def read_item(path):\n    try:\n        with open(path) as handle:\n            return handle.read()\n    except OSError as exc:\n        return str(exc)\n",
+            "def read_item(path):\n    try:\n        with open(path) as stream:\n            return stream.read()\n    except OSError as failure:\n        return str(failure)\n",
+        ),
+        (
+            "class Service:\n    def run(self, base):\n        offset = base + 1\n        return f'{offset}'\n",
+            "class Service:\n    def run(self, base):\n        delta = base + 1\n        return f'{delta}'\n",
+        ),
+    ];
+    for (before, after) in cases {
+        assert!(is_rename(ParserKind::Python, before, after), "{before}");
+    }
+}
+
+#[test]
+fn rejects_unsafe_python_renames() {
+    let cases = [
+        (
+            "def compute(limit: int) -> int:\n    return limit + 1\n",
+            "def compute(bound: int) -> int:\n    return bound + 1\n",
+        ),
+        (
+            "existing = 10\ndef compute(limit):\n    total = limit\n    return total\n",
+            "existing = 10\ndef compute(limit):\n    existing = limit\n    return existing\n",
+        ),
+        (
+            "def compute(holder):\n    total = holder.total\n    return total\n",
+            "def compute(holder):\n    summed = holder.total\n    return summed\n",
+        ),
+        (
+            "def compute(holder):\n    total = 1\n    return send(total=total)\n",
+            "def compute(holder):\n    summed = 1\n    return send(total=summed)\n",
+        ),
+        (
+            "def compute():\n    global counter\n    counter = 1\n    return counter\n",
+            "def compute():\n    global active\n    active = 1\n    return active\n",
+        ),
+        (
+            "def compute():\n    total = 1\n    return locals()\n",
+            "def compute():\n    summed = 1\n    return locals()\n",
+        ),
+        (
+            "def compute():\n    total = 1\n    return eval('total')\n",
+            "def compute():\n    summed = 1\n    return eval('total')\n",
+        ),
+        (
+            "def compute():\n    total = 1\n    return f'{total=}'\n",
+            "def compute():\n    summed = 1\n    return f'{summed=}'\n",
+        ),
+        (
+            "def outer():\n    def inner(param):\n        return param\n    return inner(1)\n",
+            "def outer():\n    def inner(renamed):\n        return renamed\n    return inner(1)\n",
+        ),
+    ];
+    for (before, after) in cases {
+        assert!(!is_rename(ParserKind::Python, before, after), "{before}");
+    }
+}
+
+#[test]
+fn allows_valid_script_local_renames() {
+    let ts_cases = [
+        (
+            "export function calc(limit: number): number {\n  const total = limit + 1;\n  return total * 2;\n}\n",
+            "export function calc(limit: number): number {\n  const summed = limit + 1;\n  return summed * 2;\n}\n",
+        ),
+        (
+            "export const run = (entries: Array<[string, number]>) => {\n  const { key: localKey } = readCfg();\n  for (const [label, count] of entries) {\n    if (label === localKey) return count;\n  }\n  return 0;\n};\n",
+            "export const run = (entries: Array<[string, number]>) => {\n  const { key: mappedKey } = readCfg();\n  for (const [tag, amount] of entries) {\n    if (tag === mappedKey) return amount;\n  }\n  return 0;\n};\n",
+        ),
+    ];
+    for (before, after) in ts_cases {
+        assert!(is_rename(ParserKind::TypeScript, before, after), "{before}");
+    }
+    let tsx_before = "export function Card(props: { count: number }) {\n  const label = props.count + 1;\n  return <div title=\"ok\">{label}</div>;\n}\n";
+    let tsx_after = "export function Card(props: { count: number }) {\n  const heading = props.count + 1;\n  return <div title=\"ok\">{heading}</div>;\n}\n";
+    assert!(is_rename(ParserKind::Tsx, tsx_before, tsx_after));
+
+    let js_before = "function parse(raw) {\n  try {\n    return JSON.parse(raw);\n  } catch (caught) {\n    return caught;\n  }\n}\n";
+    let js_after = "function parse(raw) {\n  try {\n    return JSON.parse(raw);\n  } catch (failure) {\n    return failure;\n  }\n}\n";
+    assert!(is_rename(ParserKind::JavaScript, js_before, js_after));
+}
+
+#[test]
+fn rejects_unsafe_script_renames() {
+    let ts_cases = [
+        (
+            "export function calc(limit: number) { return limit + 1; }\n",
+            "export function calc(bound: number) { return bound + 1; }\n",
+        ),
+        (
+            "export function build(id: number) {\n  const user = lookup(id);\n  return { user };\n}\n",
+            "export function build(id: number) {\n  const account = lookup(id);\n  return { account };\n}\n",
+        ),
+        (
+            "export function build(raw: { user: string }) {\n  const { user } = raw;\n  return user;\n}\n",
+            "export function build(raw: { user: string }) {\n  const { account } = raw;\n  return account;\n}\n",
+        ),
+        (
+            "const existing = 1;\nexport function calc() {\n  const total = 2;\n  return total + existing;\n}\n",
+            "const existing = 1;\nexport function calc() {\n  const existing = 2;\n  return existing + existing;\n}\n",
+        ),
+        (
+            "export function calc(holder: { total: number }) {\n  const total = holder.total;\n  return total;\n}\n",
+            "export function calc(holder: { total: number }) {\n  const summed = holder.total;\n  return summed;\n}\n",
+        ),
+        (
+            "export function calc() {\n  const total = 1;\n  return eval('total');\n}\n",
+            "export function calc() {\n  const summed = 1;\n  return eval('total');\n}\n",
+        ),
+    ];
+    for (before, after) in ts_cases {
+        assert!(
+            !is_rename(ParserKind::TypeScript, before, after),
+            "{before}"
+        );
+    }
+    let with_before = "function calc(scope) {\n  with (scope) {\n    const total = 1;\n    return total;\n  }\n}\n";
+    let with_after = "function calc(scope) {\n  with (scope) {\n    const summed = 1;\n    return summed;\n  }\n}\n";
+    assert!(!is_rename(ParserKind::JavaScript, with_before, with_after));
+
+    let jsx_before = "export function Card(props: { count: number }) {\n  return <div title={props.count} />;\n}\n";
+    let jsx_after = "export function Card(props: { count: number }) {\n  return <div heading={props.count} />;\n}\n";
+    assert!(!is_rename(ParserKind::Tsx, jsx_before, jsx_after));
+}
+
+#[test]
+fn allows_valid_rust_local_renames() {
+    let cases = [
+        (
+            "pub fn calc(limit: usize) -> usize {\n    let total = limit + 1;\n    total * 2\n}\n",
+            "pub fn calc(limit: usize) -> usize {\n    let summed = limit + 1;\n    summed * 2\n}\n",
+        ),
+        (
+            "pub fn pick(opt: Option<usize>) -> usize {\n    if let Some(found) = opt {\n        return found;\n    }\n    0\n}\n",
+            "pub fn pick(opt: Option<usize>) -> usize {\n    if let Some(chosen) = opt {\n        return chosen;\n    }\n    0\n}\n",
+        ),
+        (
+            "struct User { name: String }\npub fn read_name(user: User) -> String {\n    let User { name: local_name } = user;\n    local_name\n}\n",
+            "struct User { name: String }\npub fn read_name(user: User) -> String {\n    let User { name: display_name } = user;\n    display_name\n}\n",
+        ),
+    ];
+    for (before, after) in cases {
+        assert!(is_rename(ParserKind::Rust, before, after), "{before}");
+    }
+}
+
+#[test]
+fn rejects_unsafe_rust_renames() {
+    let cases = [
+        (
+            "pub fn calc(limit: usize) -> usize { limit + 1 }\n",
+            "pub fn calc(bound: usize) -> usize { bound + 1 }\n",
+        ),
+        (
+            "struct User { name: String }\npub fn build(raw: String) -> User {\n    let name = raw;\n    User { name }\n}\n",
+            "struct User { name: String }\npub fn build(raw: String) -> User {\n    let label = raw;\n    User { label }\n}\n",
+        ),
+        (
+            "struct User { name: String }\npub fn read(user: User) -> String {\n    let User { name } = user;\n    name\n}\n",
+            "struct User { name: String }\npub fn read(user: User) -> String {\n    let User { label } = user;\n    label\n}\n",
+        ),
+        (
+            "const EXISTING: usize = 1;\npub fn calc() -> usize {\n    let total = 2;\n    total + EXISTING\n}\n",
+            "const EXISTING: usize = 1;\npub fn calc() -> usize {\n    let EXISTING = 2;\n    EXISTING + EXISTING\n}\n",
+        ),
+        (
+            "pub fn log_total() -> String {\n    let total = 1;\n    format!(\"{total}\")\n}\n",
+            "pub fn log_total() -> String {\n    let summed = 1;\n    format!(\"{summed}\")\n}\n",
+        ),
+        (
+            "pub fn log_total() -> String {\n    let total = 1;\n    format!(\"{}\", total)\n}\n",
+            "pub fn log_total() -> String {\n    let summed = 1;\n    format!(\"{}\", summed)\n}\n",
+        ),
+        (
+            "pub fn check(opt: Option<usize>) -> usize {\n    match opt {\n        None => 0,\n        Some(count) => count,\n    }\n}\n",
+            "pub fn check(opt: Option<usize>) -> usize {\n    match opt {\n        Other => 0,\n        Some(count) => count,\n    }\n}\n",
+        ),
+    ];
+    for (before, after) in cases {
+        assert!(!is_rename(ParserKind::Rust, before, after), "{before}");
+    }
+}

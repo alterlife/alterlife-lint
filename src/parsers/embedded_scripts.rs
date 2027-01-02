@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::{ParserKind, SourceUnit};
 
 const SCRIPT_OPEN_PREFIX: &str = "<script";
@@ -11,11 +13,21 @@ pub fn is_markup_extension(extension: &str) -> bool {
 
 /// Extracts Astro frontmatter and executable `<script>` spans from `.astro` / `.svelte` files.
 pub fn extract_embedded_units(extension: &str, source: &str) -> Vec<SourceUnit> {
+    extract_embedded_units_with_spans(extension, source)
+        .into_iter()
+        .map(|(unit, _span)| unit)
+        .collect()
+}
+
+pub type EmbeddedUnitSpan = (SourceUnit, Range<usize>);
+
+/// Extracts embedded units together with the byte range of each unit's code in `source`.
+pub fn extract_embedded_units_with_spans(extension: &str, source: &str) -> Vec<EmbeddedUnitSpan> {
     let mut units = Vec::new();
     let mut scan_start = 0;
     if extension == "astro" {
-        if let Some((frontmatter, end_offset)) = extract_astro_frontmatter(source) {
-            units.push(frontmatter);
+        if let Some((frontmatter, span, end_offset)) = extract_astro_frontmatter(source) {
+            units.push((frontmatter, span));
             scan_start = end_offset;
         }
     }
@@ -29,7 +41,7 @@ pub fn extract_embedded_units(extension: &str, source: &str) -> Vec<SourceUnit> 
     units
 }
 
-fn extract_astro_frontmatter(source: &str) -> Option<(SourceUnit, usize)> {
+fn extract_astro_frontmatter(source: &str) -> Option<(SourceUnit, Range<usize>, usize)> {
     let mut lines = source.split_inclusive('\n');
     let first = lines.next()?;
     if first.trim_end_matches(['\r', '\n']) != "---" {
@@ -38,19 +50,20 @@ fn extract_astro_frontmatter(source: &str) -> Option<(SourceUnit, usize)> {
     let mut offset = first.len();
     for line in lines {
         if line.trim_end_matches(['\r', '\n']) == "---" {
+            let span = first.len()..offset;
             let unit = SourceUnit {
                 kind: ParserKind::TypeScript,
-                code: source[first.len()..offset].to_string(),
+                code: source[span.clone()].to_string(),
                 line_offset: 1,
             };
-            return Some((unit, offset + line.len()));
+            return Some((unit, span, offset + line.len()));
         }
         offset += line.len();
     }
     None
 }
 
-fn extract_script_tags(source: &str, scan_start: usize, default_ts: bool) -> Vec<SourceUnit> {
+fn extract_script_tags(source: &str, scan_start: usize, default_ts: bool) -> Vec<EmbeddedUnitSpan> {
     let mut units = Vec::new();
     let lower = source.to_ascii_lowercase();
     let mut cursor = scan_start;
@@ -70,7 +83,7 @@ fn next_script_unit(
     lower: &str,
     search_from: usize,
     default_ts: bool,
-) -> Option<(usize, Option<SourceUnit>)> {
+) -> Option<(usize, Option<EmbeddedUnitSpan>)> {
     let open_start = search_from + lower[search_from..].find(SCRIPT_OPEN_PREFIX)?;
     let after_prefix = open_start + SCRIPT_OPEN_PREFIX.len();
     if !is_tag_boundary(source.as_bytes().get(after_prefix).copied()) {
@@ -88,12 +101,13 @@ fn next_script_unit(
         .bytes()
         .filter(|&byte| byte == b'\n')
         .count();
+    let span = body_start..close_start;
     let unit = SourceUnit {
         kind,
-        code: source[body_start..close_start].to_string(),
+        code: source[span.clone()].to_string(),
         line_offset,
     };
-    Some((next_cursor, Some(unit)))
+    Some((next_cursor, Some((unit, span))))
 }
 
 fn is_tag_boundary(byte: Option<u8>) -> bool {

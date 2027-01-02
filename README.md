@@ -7,6 +7,7 @@
 - **`find-importers`**: resolves imports across a workspace and prints files that import one or more target files as JSON.
 - **`find-symbols`**: looks up exact symbol definitions across a workspace and prints matching locations as JSON.
 - **`check-citations`**: extracts Markdown `path:line[-end]` and `#L` line references and reports existence and line-bounds status as JSON.
+- **`impact`**: compares a git base revision against a target revision or the working tree using Tree-sitter AST equivalence and `ReferenceGraph`, printing changed symbols, impacted files, non-impacted files, and off-diff callers as JSON.
 
 See [docs/rules.md](docs/rules.md) for the rule list and defaults.
 
@@ -162,6 +163,33 @@ alterlife-lint check-citations --root . docs/ README.md
 ```
 
 Prints JSON and exits `0` even when citations are missing (`exists: false`) or out of bounds / unreadable (`in_bounds: false`), or when no citations are found (`[]`). Use `lint` with `markdown/valid-line-refs = "error"` as a blocking CI gate. Exits `2` for a missing or non-directory `--root`, or a missing input path. Relative input paths resolve under `--root` first and fall back to the current working directory (so external Markdown files can be checked against `--root`), non-`.md` files and default non-text target extensions (`.png`, `.jpg`, `.jpeg`, `.svg`, `.gif`, `.lock`) are skipped, `.gitignore` and default ignored directories apply (not `alterlife-lint.toml` `ignores`), and duplicate Markdown inputs are deduplicated by canonical path.
+
+### `impact`
+
+Compares a git base commit against a target commit (`--head`, default `HEAD`) or the working tree (`--uncommitted`), classifies each modified file via Tree-sitter AST comparison and fail-closed local-variable rename equivalence, tags entries with test classification (including Rust inline `#[cfg(test)]` modules and `alterlife-lint.toml` `test_scope` overrides), and resolves off-diff callers through `ReferenceGraph`.
+
+```sh
+alterlife-lint impact --root . --base HEAD~1
+alterlife-lint impact --root . --base main --head HEAD
+alterlife-lint impact --root . --base HEAD --uncommitted --config alterlife-lint.toml
+```
+
+```json
+{
+  "base": "<40-char-sha>",
+  "head": "<40-char-sha or null>",
+  "uncommitted": false,
+  "changed_symbols": [{ "path": "src/auth.py", "name": "verify_token", "kind": "function", "line": 1, "in_tests": false }],
+  "impacted_files": [
+    { "path": "src/api.py", "role": "caller", "reason": "imports_changed_symbol", "is_test": false },
+    { "path": "src/auth.py", "role": "modified", "reason": "ast_changed", "is_test": false }
+  ],
+  "non_impacted_files": [{ "path": "src/helpers.py", "reason": "local_rename" }],
+  "off_diff_callers": [{ "target": "src/auth.py", "caller": "src/api.py", "line": 1, "module": "src.auth", "symbol": "verify_token" }]
+}
+```
+
+Prints JSON and exits `0` on success. Exits `2` for invalid arguments, missing or non-git `--root`, unresolvable `--base` or `--head`, or git execution errors. Added, deleted, renamed, copied, mode-changed, non-regular, binary, unsupported, and syntax-error files fail closed in `impacted_files`.
 
 ## CI (GitHub Actions)
 

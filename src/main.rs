@@ -85,6 +85,18 @@ enum Commands {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    Impact {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        #[arg(long)]
+        base: String,
+        #[arg(long, conflicts_with = "uncommitted")]
+        head: Option<String>,
+        #[arg(long, conflicts_with = "head")]
+        uncommitted: bool,
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     Lint {
         #[arg(long, value_enum, default_value_t = LintFormat::Text)]
         format: LintFormat,
@@ -109,6 +121,19 @@ fn main() -> ExitCode {
         Commands::FindImporters { root, targets } => run_find_importers_command(&root, &targets),
         Commands::FindSymbols { root, names } => run_find_symbols_command(&root, &names),
         Commands::CheckCitations { root, paths } => run_check_citations_command(&root, &paths),
+        Commands::Impact {
+            root,
+            base,
+            head,
+            uncommitted,
+            config,
+        } => run_impact_command(
+            &root,
+            &base,
+            head.as_deref(),
+            uncommitted,
+            config.as_deref(),
+        ),
         Commands::Lint {
             format,
             root,
@@ -172,6 +197,32 @@ fn run_check_citations_command(root: &Path, paths: &[PathBuf]) -> ExitCode {
         }
         Err(error) => {
             eprintln!("Error checking citations: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_impact_command(
+    root: &Path,
+    base: &str,
+    head: Option<&str>,
+    uncommitted: bool,
+    config_path: Option<&Path>,
+) -> ExitCode {
+    let options = discover::impact::ImpactOptions {
+        root,
+        base,
+        head,
+        uncommitted,
+        config_path,
+    };
+    match discover::impact::run_impact(&options) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Error running impact analysis: {error}");
             ExitCode::from(2)
         }
     }
