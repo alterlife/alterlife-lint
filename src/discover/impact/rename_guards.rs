@@ -27,6 +27,12 @@ pub fn is_strict_nested_container(node_kind: &str) -> bool {
         node_kind,
         "class_definition"
             | "class_declaration"
+            | "class"
+            | "function_item"
+            | "impl_item"
+            | "const_item"
+            | "static_item"
+            | "type_item"
             | "struct_item"
             | "enum_item"
             | "trait_item"
@@ -144,6 +150,7 @@ fn is_script_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
         | "jsx_attribute"
         | "labeled_statement" => true,
         "arrow_function" => is_field(parent, "parameter", node),
+        "function_expression" => is_field(parent, "name", node),
         _ => false,
     }
 }

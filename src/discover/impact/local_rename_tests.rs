@@ -101,6 +101,10 @@ fn rejects_unsafe_python_renames() {
             "def debug_expr():\n    total = 1\n    return f'{total + 1=}'\n",
             "def debug_expr():\n    summed = 1\n    return f'{summed + 1=}'\n",
         ),
+        (
+            "def multi_comp(matrix):\n    return [cell for row in matrix[:len(matrix)] for len in row]\n",
+            "def multi_comp(matrix):\n    return [cell for row in matrix[:elem(matrix)] for elem in row]\n",
+        ),
     ];
     for (before, after) in cases {
         assert!(!is_rename(ParserKind::Python, before, after), "{before}");
@@ -161,6 +165,10 @@ fn rejects_unsafe_script_renames() {
         (
             "export function fail(flag: boolean) {\n  if (flag) { const Error = 0; console.log(Error); }\n  throw new Error('bad');\n}\n",
             "export function fail(flag: boolean) {\n  if (flag) { const Code = 0; console.log(Code); }\n  throw new Code('bad');\n}\n",
+        ),
+        (
+            "export function make() {\n  const fnVal = function namedFn() { return 1; };\n  return fnVal;\n}\n",
+            "export function make() {\n  const fnVal = function renamedFn() { return 1; };\n  return fnVal;\n}\n",
         ),
     ];
     for (before, after) in ts_cases {
@@ -249,6 +257,14 @@ fn rejects_unsafe_rust_renames() {
         (
             "pub fn self_init(input: String) {\n    let drop = drop(input);\n    let _ = drop;\n}\n",
             "pub fn self_init(input: String) {\n    let count = count(input);\n    let _ = count;\n}\n",
+        ),
+        (
+            "pub fn nested_item() {\n    let drop = 1;\n    fn release(value: String) { drop(value); }\n    let _ = drop;\n    release(String::new());\n}\n",
+            "pub fn nested_item() {\n    let count = 1;\n    fn release(value: String) { count(value); }\n    let _ = count;\n    release(String::new());\n}\n",
+        ),
+        (
+            "pub fn match_to_variant(opt: Option<Option<usize>>) -> bool {\n    match opt {\n        Some(inner) => true,\n        _ => false,\n    }\n}\n",
+            "pub fn match_to_variant(opt: Option<Option<usize>>) -> bool {\n    match opt {\n        Some(None) => true,\n        _ => false,\n    }\n}\n",
         ),
     ];
     for (before, after) in cases {

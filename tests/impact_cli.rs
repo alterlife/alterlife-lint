@@ -708,3 +708,42 @@ fn resolves_rust_inline_mod_enum_variant_and_inline_test_edited_callers() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn resolves_rust_generic_impl_trait_arg_callers() {
+    let repo = init_git_repo("rust-generic-impl");
+    write_repo_file(
+        &repo,
+        "Cargo.toml",
+        b"[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    );
+    write_repo_file(&repo, "src/lib.rs", b"pub mod conv;\npub mod caller;\n");
+    write_repo_file(
+        &repo,
+        "src/conv.rs",
+        b"pub struct Input(pub usize);\npub struct Output(pub usize);\nimpl From<Input> for Output {\n    fn from(input: Input) -> Self { Output(input.0) }\n}\n",
+    );
+    write_repo_file(
+        &repo,
+        "src/caller.rs",
+        b"use crate::conv::Input;\npub fn convert(raw: usize) -> usize { Input(raw).0 }\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "src/conv.rs",
+        b"pub struct Input(pub usize);\npub struct Output(pub usize);\nimpl From<Input> for Output {\n    fn from(input: Input) -> Self { Output(input.0 + 1) }\n}\n",
+    );
+    let head = commit_all(&repo, "update From<Input> impl");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "src/caller.rs"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_changed_symbol"
+    }));
+
+    let _ = fs::remove_dir_all(&repo);
+}

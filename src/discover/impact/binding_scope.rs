@@ -72,13 +72,16 @@ fn python_scope_for_root(
                     "generator_expression",
                 ],
             )?;
-            let right = root.child_by_field_name("right");
+            let excluded_start = first_for_in_start(comprehension).unwrap_or(root.start_byte());
+            let excluded_end = root
+                .child_by_field_name("right")
+                .map_or(root.end_byte(), |node| node.end_byte());
             Some(BindingScope {
                 scope_start: comprehension.start_byte(),
                 scope_end: comprehension.end_byte(),
                 available_after: comprehension.start_byte(),
-                excluded_start: right.map_or(0, |node| node.start_byte()),
-                excluded_end: right.map_or(0, |node| node.end_byte()),
+                excluded_start,
+                excluded_end,
             })
         }
         "as_pattern_target" => {
@@ -199,6 +202,15 @@ fn rust_scope_for_root(
         "match_arm" => Some(plain_scope(root, binding_node.end_byte())),
         _ => None,
     }
+}
+
+fn first_for_in_start(comprehension: Node<'_>) -> Option<usize> {
+    let mut cursor = comprehension.walk();
+    let start = comprehension
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "for_in_clause")
+        .map(|clause| clause.start_byte());
+    start
 }
 
 fn plain_scope(scope_node: Node<'_>, available_after: usize) -> BindingScope {

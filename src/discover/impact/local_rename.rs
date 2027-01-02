@@ -388,6 +388,11 @@ fn is_body_identifier_valid<'a>(
         return tracker.can_record_pair(before_text, after_text);
     };
     if state.language.is_local_var_binding(before_node, parent) {
+        if is_rust_pattern_variant_candidate(state.kind, before_node, after_text)
+            && before_text != after_text
+        {
+            return false;
+        }
         if !is_rust_pattern_variant_candidate(state.kind, before_node, before_text) {
             if let Some(scope) = compute_binding_scope(state.kind, before_node, tracker.body_node) {
                 tracker

@@ -179,12 +179,10 @@ fn visit_rust_impl<'a>(
     scope_prefix: Option<&str>,
     state: &mut ExtractState<'a>,
 ) {
-    let target_type = impl_node
-        .child_by_field_name("type")
-        .and_then(|type_node| extract_rust_base_type_name(type_node, state.bytes));
-    let trait_name = impl_node
-        .child_by_field_name("trait")
-        .and_then(|trait_node| extract_rust_base_type_name(trait_node, state.bytes));
+    let type_node = impl_node.child_by_field_name("type");
+    let trait_node = impl_node.child_by_field_name("trait");
+    let target_type = type_node.and_then(|node| extract_rust_base_type_name(node, state.bytes));
+    let trait_name = trait_node.and_then(|node| extract_rust_base_type_name(node, state.bytes));
     let Some(body) = impl_node.child_by_field_name("body") else {
         if !state.in_tests {
             state.out.module_items.extend(item_nodes);
@@ -196,11 +194,11 @@ fn visit_rust_impl<'a>(
     } else {
         inline_mod_segments(scope_prefix)
     };
-    if let Some(ref resolved_type) = target_type {
-        extra_callers.push(resolved_type.clone());
+    if let Some(node) = type_node {
+        collect_rust_type_identifiers(node, state.bytes, &mut extra_callers);
     }
-    if let Some(ref resolved_trait) = trait_name {
-        extra_callers.push(resolved_trait.clone());
+    if let Some(node) = trait_node {
+        collect_rust_type_identifiers(node, state.bytes, &mut extra_callers);
     }
     let impl_label =
         build_impl_container_label(scope_prefix, target_type.as_deref(), trait_name.as_deref());
@@ -295,6 +293,19 @@ fn extract_rust_impl_members<'a>(
         members_kind = ImplMembersKind::HasNonFunctionMembers;
     }
     members_kind
+}
+
+fn collect_rust_type_identifiers(root: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "type_identifier" {
+            if let Some(name) = node_text(node, bytes) {
+                out.push(name.to_string());
+            }
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
 }
 
 fn extract_rust_base_type_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
