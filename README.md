@@ -3,8 +3,8 @@
 `alterlife-lint` is a standalone Rust binary for deterministic linting and AST indexing. It requires no Node, Python, or language server at runtime.
 
 - **`lint`**: parses supported source files and Markdown documents with Tree-sitter, checks files against configurable rules (`text/*`, `complexity/*`, `hygiene/*`, `naming/*`, `markdown/*`, `graph/*`), and runs custom rules (`[[custom_rules]]` with `match = "file"`, `"node_text"`, or `"ast_query"`).
-- **`index`**: parses supported source files with Tree-sitter and prints top-level symbols and imports as JSON.
-- **`find-importers`**: resolves imports across a workspace and prints files that import one or more target files as JSON.
+- **`index`**: parses supported source files with Tree-sitter and prints top-level symbols, spans, test-scope tags, imports, and comment-stripped AST hashes as JSON.
+- **`find-importers`**: resolves imports across a workspace and prints files that import one or more target files (with optional symbol filtering and caller test-scope tags) as JSON.
 - **`find-symbols`**: looks up exact symbol definitions across a workspace and prints matching locations as JSON.
 - **`check-citations`**: extracts Markdown `path:line[-end]` and `#L` line references and reports existence and line-bounds status as JSON.
 
@@ -82,23 +82,42 @@ Severities in `alterlife-lint.toml`: `error` (fails CI), `warn` (likely issue, e
 
 ### `index`
 
-Parses supported code files with Tree-sitter and prints each file's top-level imports and symbol definitions as JSON.
+Parses supported code files with Tree-sitter and prints each file's test-scope flag, syntax status, comment-stripped SHA-256 AST hashes, top-level imports, and symbol definitions (with line spans, test-scope flags, and per-symbol AST hashes) as JSON.
 
 ```sh
 alterlife-lint index src/
+alterlife-lint index --root . --config alterlife-lint.toml src/
 ```
 
 ```json
 [
   {
     "path": "src/router.ts",
+    "is_test": false,
+    "has_syntax_error": false,
+    "ast_hash": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    "non_test_ast_hash": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
     "imports": [{ "module": "./auth", "symbol": "verifyToken", "line": 1 }],
-    "symbols": [{ "name": "createRouter", "kind": "function", "line": 12 }]
+    "symbols": [
+      {
+        "name": "createRouter",
+        "kind": "function",
+        "line": 12,
+        "end_line": 24,
+        "in_tests": false,
+        "ast_hash": "82e35a63ceba37e9646434c5dd412ea577147f1e4a41ccde1614253187e3dbf9"
+      }
+    ]
   }
 ]
 ```
 
-Exits `0` on success or `2` if a path does not exist.
+- `is_test` resolves from default test globs (`**/tests/**`, `**/__tests__/**`, `**/tests.rs`, `**/*_test.rs`, `**/*_test.go`, `**/*_test.py`, `**/*.test.*`, `**/*.spec.*`, `**/test_*`) and any `[[config]]` `test_scope` overrides in `alterlife-lint.toml` or `--config`.
+- `ast_hash` is `null` when `has_syntax_error` is `true`. For `.astro` and `.svelte`, `ast_hash` hashes verbatim non-script markup together with comment-stripped script ASTs.
+- `non_test_ast_hash` is `null` when `has_syntax_error` or `is_test` is `true`. For non-test Rust files it skips inline `#[cfg(test)]` modules (and their attached attributes), and for other non-test code files it equals `ast_hash`.
+- Each symbol's `in_tests` is `true` when the file is in test scope or the symbol is inside a Rust `#[cfg(test)]` module.
+
+Exits `0` on success or `2` if a path, `--root`, or `--config` is invalid.
 
 ### `find-importers`
 
@@ -106,6 +125,7 @@ Scans a workspace under `--root` and prints every supported source file that imp
 
 ```sh
 alterlife-lint find-importers --root . src/auth.ts
+alterlife-lint find-importers --root . --config alterlife-lint.toml --symbol verifyToken src/auth.ts
 ```
 
 ```json
@@ -115,12 +135,15 @@ alterlife-lint find-importers --root . src/auth.ts
     "caller": "src/router.ts",
     "line": 1,
     "module": "./auth",
-    "symbol": "verifyToken"
+    "symbol": "verifyToken",
+    "is_test": false
   }
 ]
 ```
 
-Prints `[]` with exit code `0` when no importers match. Exits `2` for a missing or non-directory `--root`, or a missing, non-file, or outside-root target. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), and excludes other passed target files from the results.
+Pass repeatable `--symbol <NAME>` flags to filter hits to imports matching any requested symbol while keeping whole-module, wildcard, and target module-stem imports (such as `from pkg import auth` or `use crate::auth`). Caller `is_test` uses default test globs plus `alterlife-lint.toml` or `--config` `test_scope` overrides.
+
+Prints `[]` with exit code `0` when no importers match. Exits `2` for a missing or non-directory `--root`, an invalid `--config`, an empty `--symbol`, or a missing, non-file, or outside-root target. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), and excludes other passed target files from the results.
 
 ### `find-symbols`
 
@@ -280,4 +303,4 @@ flowchart LR
 
 - **Single-file AST scope**: Each file or embedded script unit is parsed in isolation without type checking or a cross-file call graph. Astro/Svelte scripts turn off `hygiene/unused-private-fn` by default.
 - **File discovery**: Honors `.gitignore`, skips directories listed in `HARD_IGNORED_DIRS` ([src/file_discovery.rs](src/file_discovery.rs)), applies `ignores` globs during `lint`, and drops binary or non-UTF-8 files.
-- **`lint` vs `index`**: `lint` runs built-in rules on default text extensions (plus paths matched by `parser` or explicit `[[config]].files` globs), lazily parses Markdown and builds the file index or `ReferenceGraph` only when active document/graph rules require it, and runs `[[custom_rules]]` (`file`, `node_text`, `ast_query`) on matching UTF-8 files. `index` ignores `alterlife-lint.toml` and skips non-code files (`.md`, `.json`, `.yml`, `.yaml`, `.toml`, `.css`).
+- **`lint` vs `index`**: `lint` runs built-in rules on default text extensions (plus paths matched by `parser` or explicit `[[config]].files` globs), lazily parses Markdown and builds the file index or `ReferenceGraph` only when active document/graph rules require it, and runs `[[custom_rules]]` (`file`, `node_text`, `ast_query`) on matching UTF-8 files. `index` skips non-code files (`.md`, `.json`, `.yml`, `.yaml`, `.toml`, `.css`) and reads `alterlife-lint.toml` or `--config` only to resolve `test_scope` (not `ignores` or lint rules).

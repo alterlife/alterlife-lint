@@ -5,8 +5,10 @@ use crate::parsers::{code_extensions, is_code_extension};
 
 const TEST_FILE_GLOBS: &[&str] = &[
     "**/tests/**",
+    "**/__tests__/**",
     "**/tests.rs",
     "**/*_test.rs",
+    "**/*_test.go",
     "**/*_test.py",
     "**/*.test.*",
     "**/*.spec.*",
@@ -73,4 +75,20 @@ pub fn default_preset_blocks() -> Vec<PresetBlock> {
             check_max_file_lines: None,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_discovery::compile_glob_set;
+
+    #[test]
+    fn matches_default_test_file_globs_across_languages() {
+        let globs = compile_glob_set(&owned_globs(TEST_FILE_GLOBS)).unwrap();
+        assert!(globs.is_match("src/__tests__/auth.ts"));
+        assert!(globs.is_match("pkg/auth_test.go"));
+        assert!(globs.is_match("tests/unit.rs"));
+        assert!(!globs.is_match("pkg/auth.go"));
+        assert!(!globs.is_match("src/auth.ts"));
+    }
 }

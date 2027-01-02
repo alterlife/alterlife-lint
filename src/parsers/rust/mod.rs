@@ -8,6 +8,8 @@ use super::symbol_sink::IndexSink;
 
 use super::{BindingSite, LintLanguage, SymbolExtractor, SyntaxGrammar, SyntaxKinds};
 
+pub(crate) use syntax_checks::{is_test_module, is_test_module_attribute};
+
 /// Rust language parser implementing grammar, extraction, and lint-query traits.
 pub struct Rust;
 

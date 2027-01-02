@@ -1,5 +1,7 @@
 use tree_sitter::Node;
 
+use crate::parsers::ast_hash::hash_ast_node;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportEntry {
     pub module: String,
@@ -14,12 +16,16 @@ pub struct SymbolEntry {
     pub name: String,
     pub kind: String,
     pub line: usize,
+    pub end_line: usize,
+    pub in_tests: bool,
+    pub ast_hash: String,
 }
 
 /// Shared extraction sink passed to language AST analyzers during indexing.
 pub struct IndexSink<'a> {
     pub bytes: &'a [u8],
     pub line_offset: usize,
+    pub in_tests: bool,
     pub inline_mod_depth: usize,
     pub imports: Vec<ImportEntry>,
     pub symbols: Vec<SymbolEntry>,
@@ -27,9 +33,14 @@ pub struct IndexSink<'a> {
 
 impl<'a> IndexSink<'a> {
     pub fn new(bytes: &'a [u8], line_offset: usize) -> Self {
+        Self::with_test_scope(bytes, line_offset, false)
+    }
+
+    pub fn with_test_scope(bytes: &'a [u8], line_offset: usize, in_tests: bool) -> Self {
         Self {
             bytes,
             line_offset,
+            in_tests,
             inline_mod_depth: 0,
             imports: Vec::new(),
             symbols: Vec::new(),
@@ -56,13 +67,20 @@ impl<'a> IndexSink<'a> {
         });
     }
 
+    pub fn push_symbol(&mut self, node: Node<'_>, name: String, kind: &str) {
+        self.symbols.push(SymbolEntry {
+            name,
+            kind: kind.to_string(),
+            line: node.start_position().row + 1 + self.line_offset,
+            end_line: node.end_position().row + 1 + self.line_offset,
+            in_tests: self.in_tests,
+            ast_hash: hash_ast_node(node, self.bytes, false),
+        });
+    }
+
     pub fn push_named_symbol(&mut self, node: Node<'_>, kind: &str) {
         if let Some(name) = field_text(node, "name", self.bytes) {
-            self.symbols.push(SymbolEntry {
-                name: name.to_string(),
-                kind: kind.to_string(),
-                line: node.start_position().row + 1 + self.line_offset,
-            });
+            self.push_symbol(node, name.to_string(), kind);
         }
     }
 }

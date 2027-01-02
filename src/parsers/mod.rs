@@ -1,3 +1,4 @@
+pub mod ast_hash;
 pub mod ecmascript;
 pub mod embedded_scripts;
 pub mod markdown;
@@ -5,6 +6,7 @@ pub mod python;
 pub mod rust;
 pub mod symbol_sink;
 
+use std::ops::Range;
 use std::path::Path;
 
 use tree_sitter::{Language, Node, Parser, Tree};
@@ -40,6 +42,7 @@ pub struct SourceUnit {
     pub kind: ParserKind,
     pub code: String,
     pub line_offset: usize,
+    pub byte_range: Range<usize>,
 }
 
 /// Declared file-private function checked for zero references in file scope.
@@ -246,6 +249,7 @@ pub fn resolve_source_units(path: &Path, source: &str) -> Vec<SourceUnit> {
             kind,
             code: source.to_string(),
             line_offset: 0,
+            byte_range: 0..source.len(),
         }];
     }
     if embedded_scripts::is_markup_extension(&extension) {
@@ -264,6 +268,7 @@ pub fn resolve_source_units_with_parser(
             kind,
             code: source.to_string(),
             line_offset: 0,
+            byte_range: 0..source.len(),
         }];
     }
     resolve_source_units(path, source)

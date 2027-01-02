@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::parsers::symbol_sink::{field_text, node_text, IndexSink, SymbolEntry};
+use crate::parsers::symbol_sink::{field_text, node_text, IndexSink};
 
 pub(super) fn extract_ast(root: Node<'_>, sink: &mut IndexSink<'_>) {
     let mut cursor = root.walk();
@@ -185,11 +185,8 @@ fn extract_variable_symbols(node: Node<'_>, sink: &mut IndexSink<'_>) {
             .is_some_and(|value_node| {
                 matches!(value_node.kind(), "arrow_function" | "function_expression")
             });
-        sink.symbols.push(SymbolEntry {
-            name: name.to_string(),
-            kind: if is_fn { "function" } else { "const" }.to_string(),
-            line: child.start_position().row + 1 + sink.line_offset,
-        });
+        let sym_kind = if is_fn { "function" } else { "const" };
+        sink.push_symbol(child, name.to_string(), sym_kind);
     }
 }
 

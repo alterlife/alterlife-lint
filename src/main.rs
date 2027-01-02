@@ -64,12 +64,20 @@ enum Commands {
     Index {
         #[arg(long, value_enum, default_value_t = IndexFormat::Json)]
         format: IndexFormat,
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
     FindImporters {
         #[arg(long, default_value = ".")]
         root: PathBuf,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long = "symbol")]
+        symbols: Vec<String>,
         #[arg(required = true)]
         targets: Vec<PathBuf>,
     },
@@ -104,9 +112,16 @@ fn main() -> ExitCode {
     match cli.command {
         Commands::Index {
             format: IndexFormat::Json,
+            root,
+            config: config_path,
             paths,
-        } => run_index_command(&paths),
-        Commands::FindImporters { root, targets } => run_find_importers_command(&root, &targets),
+        } => run_index_command(&paths, root.as_deref(), config_path.as_deref()),
+        Commands::FindImporters {
+            root,
+            config: config_path,
+            symbols,
+            targets,
+        } => run_find_importers_command(&root, config_path.as_deref(), &symbols, &targets),
         Commands::FindSymbols { root, names } => run_find_symbols_command(&root, &names),
         Commands::CheckCitations { root, paths } => run_check_citations_command(&root, &paths),
         Commands::Lint {
@@ -125,8 +140,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_index_command(paths: &[PathBuf]) -> ExitCode {
-    match discover::file_index::run_index(paths) {
+fn run_index_command(
+    paths: &[PathBuf],
+    root: Option<&Path>,
+    config_path: Option<&Path>,
+) -> ExitCode {
+    match discover::file_index::run_index(paths, root, config_path) {
         Ok(json) => {
             println!("{json}");
             ExitCode::SUCCESS
@@ -138,8 +157,13 @@ fn run_index_command(paths: &[PathBuf]) -> ExitCode {
     }
 }
 
-fn run_find_importers_command(root: &Path, targets: &[PathBuf]) -> ExitCode {
-    match discover::importer_lookup::run_find_importers(root, targets) {
+fn run_find_importers_command(
+    root: &Path,
+    config_path: Option<&Path>,
+    symbols: &[String],
+    targets: &[PathBuf],
+) -> ExitCode {
+    match discover::importer_lookup::run_find_importers(root, config_path, symbols, targets) {
         Ok(json) => {
             println!("{json}");
             ExitCode::SUCCESS
