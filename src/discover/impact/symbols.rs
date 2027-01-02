@@ -185,12 +185,12 @@ fn is_symbol_group_equal(
     before_group
         .iter()
         .zip(after_group.iter())
-        .all(|(before_sym, after_sym)| {
-            before_sym.declaration_tag == after_sym.declaration_tag
+        .all(|(before_symbol, after_symbol)| {
+            before_symbol.declaration_tag == after_symbol.declaration_tag
                 && is_node_slice_equal_modulo_comments(
-                    &before_sym.nodes,
+                    &before_symbol.nodes,
                     before_bytes,
-                    &after_sym.nodes,
+                    &after_symbol.nodes,
                     after_bytes,
                 )
         })
@@ -226,13 +226,13 @@ fn extract_python_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
             state.out.module_items.push(child);
             continue;
         };
-        let sym_kind = match declaration.kind() {
+        let symbol_kind = match declaration.kind() {
             "function_definition" => Some("function"),
             "class_definition" => Some("class"),
             _ => None,
         };
         if let (Some(kind_label), Some(name)) =
-            (sym_kind, field_text(declaration, "name", state.bytes))
+            (symbol_kind, field_text(declaration, "name", state.bytes))
         {
             state.out.symbols.push(ExtractedSymbol {
                 key: SymbolKey {
@@ -295,14 +295,14 @@ fn collect_python_alias(node: Node<'_>, bytes: &[u8], aliases: &mut HashMap<Stri
 }
 
 fn extract_script_unit<'a>(root: Node<'a>, state: &mut ExtractState<'a>) {
-    let mut export_meta = ScriptExportMetadata::default();
+    let mut export_metadata = ScriptExportMetadata::default();
     for child in non_comment_children(root) {
         if extract_script_item(child, state).is_none() {
-            collect_standalone_export_metadata(child, state.bytes, &mut export_meta);
+            collect_standalone_export_metadata(child, state.bytes, &mut export_metadata);
             state.out.module_items.push(child);
         }
     }
-    apply_standalone_export_metadata(&mut state.out.symbols, &export_meta);
+    apply_standalone_export_metadata(&mut state.out.symbols, &export_metadata);
 }
 
 #[derive(Default)]
@@ -315,13 +315,13 @@ struct ScriptExportMetadata {
 fn collect_standalone_export_metadata(
     node: Node<'_>,
     bytes: &[u8],
-    meta: &mut ScriptExportMetadata,
+    metadata: &mut ScriptExportMetadata,
 ) {
     if node.kind() != "export_statement" || node.child_by_field_name("source").is_some() {
         return;
     }
     if has_default_keyword(node) {
-        collect_export_default_identifiers(node, bytes, &mut meta.default_exports);
+        collect_export_default_identifiers(node, bytes, &mut metadata.default_exports);
         return;
     }
     let mut cursor = node.walk();
@@ -329,7 +329,7 @@ fn collect_standalone_export_metadata(
         .children(&mut cursor)
         .find(|child| child.kind() == "export_clause");
     if let Some(export_clause) = clause {
-        collect_export_clause_aliases(export_clause, bytes, meta);
+        collect_export_clause_aliases(export_clause, bytes, metadata);
     }
 }
 
@@ -353,7 +353,7 @@ fn collect_export_default_identifiers(
 fn collect_export_clause_aliases(
     export_clause: Node<'_>,
     bytes: &[u8],
-    meta: &mut ScriptExportMetadata,
+    metadata: &mut ScriptExportMetadata,
 ) {
     let mut cursor = export_clause.walk();
     for specifier in export_clause.named_children(&mut cursor) {
@@ -363,14 +363,15 @@ fn collect_export_clause_aliases(
         let Some(local_name) = field_text(specifier, "name", bytes) else {
             continue;
         };
-        meta.named_exports.insert(local_name.to_string());
+        metadata.named_exports.insert(local_name.to_string());
         let Some(alias_name) = field_text(specifier, "alias", bytes) else {
             continue;
         };
         if alias_name == "default" {
-            meta.default_exports.insert(local_name.to_string());
+            metadata.default_exports.insert(local_name.to_string());
         } else {
-            meta.export_aliases
+            metadata
+                .export_aliases
                 .entry(local_name.to_string())
                 .or_default()
                 .push(alias_name.to_string());
@@ -380,17 +381,17 @@ fn collect_export_clause_aliases(
 
 fn apply_standalone_export_metadata(
     symbols: &mut [ExtractedSymbol<'_>],
-    meta: &ScriptExportMetadata,
+    metadata: &ScriptExportMetadata,
 ) {
     for symbol in symbols {
-        if meta.default_exports.contains(&symbol.key.name) {
+        if metadata.default_exports.contains(&symbol.key.name) {
             symbol.broadens_to_module_callers = true;
-        } else if meta.named_exports.contains(&symbol.key.name)
+        } else if metadata.named_exports.contains(&symbol.key.name)
             && symbol.declaration_tag != Some("export_default")
         {
             symbol.broadens_to_module_callers = false;
         }
-        if let Some(aliases) = meta.export_aliases.get(&symbol.key.name) {
+        if let Some(aliases) = metadata.export_aliases.get(&symbol.key.name) {
             symbol.extra_caller_symbols.extend(aliases.iter().cloned());
         }
     }
@@ -477,14 +478,16 @@ fn extract_script_variables<'a>(
     for declarator in declarators {
         let name_node = declarator.child_by_field_name("name")?;
         let name = node_text(name_node, state.bytes)?;
-        let is_fn = declarator
+        let is_function = declarator
             .child_by_field_name("value")
-            .is_some_and(|rhs| matches!(rhs.kind(), "arrow_function" | "function_expression"));
+            .is_some_and(|initializer| {
+                matches!(initializer.kind(), "arrow_function" | "function_expression")
+            });
         state.out.symbols.push(ExtractedSymbol {
             key: SymbolKey {
                 container: None,
                 name: name.to_string(),
-                kind: if is_fn { "function" } else { "const" }.to_string(),
+                kind: if is_function { "function" } else { "const" }.to_string(),
                 in_tests: state.in_tests,
             },
             line: declarator.start_position().row + 1 + state.line_offset,

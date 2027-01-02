@@ -29,13 +29,13 @@ pub fn is_pure_local_rename(
         before_file_idents: None,
         saw_rename: false,
     };
-    let ok = is_outer_scope_rename_only(
+    let outer_scopes_valid = is_outer_scope_rename_only(
         before_tree.root_node(),
         after_tree.root_node(),
         before_tree.root_node(),
         &mut state,
     );
-    ok && state.saw_rename
+    outer_scopes_valid && state.saw_rename
 }
 
 struct RenameWalkState<'a> {

@@ -48,11 +48,11 @@ pub fn resolve_off_diff_callers(
         if excluded_callers.contains(&hit.caller) {
             continue;
         }
-        let Some(filter_opt) = lookup_sets.target_filters.get(&hit.target) else {
+        let Some(symbol_filter) = lookup_sets.target_filters.get(&hit.target) else {
             continue;
         };
         let Some(reason) =
-            evaluate_caller_hit(canonical_root, &hit, filter_opt.as_ref(), &mut cache)
+            evaluate_caller_hit(canonical_root, &hit, symbol_filter.as_ref(), &mut cache)
         else {
             continue;
         };
@@ -189,12 +189,12 @@ fn build_caller_impacted_files(
 ) -> Vec<ImpactedFile> {
     caller_reasons
         .into_iter()
-        .map(|(caller_rel, reason)| {
-            let abs_path = canonical_root.join(&caller_rel);
+        .map(|(caller_relative_path, reason)| {
+            let abs_path = canonical_root.join(&caller_relative_path);
             let extension = path_extension(&abs_path);
             let is_test = config.resolve_file(&abs_path, &extension).in_tests;
             ImpactedFile {
-                path: normalize_match_path(&caller_rel),
+                path: normalize_match_path(&caller_relative_path),
                 role: "caller".to_string(),
                 reason: reason.to_string(),
                 is_test,
@@ -205,14 +205,14 @@ fn build_caller_impacted_files(
 
 fn has_matching_caller_symbol(
     canonical_root: &Path,
-    caller_rel: &Path,
+    caller_relative_path: &Path,
     import_line: usize,
     symbol_set: &HashSet<String>,
     cache: &mut HashMap<PathBuf, CallerCacheEntry>,
 ) -> bool {
     let entry = cache
-        .entry(caller_rel.to_path_buf())
-        .or_insert_with(|| scan_caller_file(&canonical_root.join(caller_rel)));
+        .entry(caller_relative_path.to_path_buf())
+        .or_insert_with(|| scan_caller_file(&canonical_root.join(caller_relative_path)));
     if entry.wildcard_reexport_lines.contains(&import_line) {
         return true;
     }
