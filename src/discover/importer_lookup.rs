@@ -78,16 +78,41 @@ fn validate_symbol_filters(symbols: &[String]) -> io::Result<()> {
 }
 
 fn is_matching_symbol_hit(hit: &ImporterHit, requested: &HashSet<&str>) -> bool {
-    if requested.is_empty() {
+    if requested.is_empty() || hit.is_default_import {
         return true;
     }
     let Some(symbol) = hit.symbol.as_deref() else {
         return true;
     };
-    if symbol == "*" || requested.contains(symbol) {
+    if symbol == "*" || symbol == "default" || requested.contains(symbol) {
         return true;
     }
-    target_module_stem(&hit.target).is_some_and(|stem| stem == symbol)
+    if target_module_stem(&hit.target).is_some_and(|stem| stem == symbol) {
+        return true;
+    }
+    has_matching_rust_nested_segment(hit, requested)
+}
+
+fn has_matching_rust_nested_segment(hit: &ImporterHit, requested: &HashSet<&str>) -> bool {
+    if path_extension(&hit.target) != "rs" {
+        return false;
+    }
+    let segments: Vec<&str> = hit.module.split("::").collect();
+    let nested_segments = match target_module_stem(&hit.target)
+        .and_then(|stem| segments.iter().rposition(|segment| *segment == stem))
+    {
+        Some(stem_index) => &segments[stem_index + 1..],
+        None => {
+            let prefix_len = segments
+                .iter()
+                .take_while(|segment| matches!(**segment, "crate" | "super" | "self"))
+                .count();
+            &segments[prefix_len..]
+        }
+    };
+    nested_segments
+        .iter()
+        .any(|segment| requested.contains(segment))
 }
 
 fn target_module_stem(target: &Path) -> Option<&str> {
@@ -205,36 +230,81 @@ mod tests {
         assert_eq!(target_module_stem(Path::new("src/index.rs")), Some("index"));
 
         let requested: HashSet<&str> = ["login"].into_iter().collect();
-        let make_hit = |target: &str, symbol: Option<&str>| ImporterHit {
-            target: PathBuf::from(target),
-            caller: PathBuf::from("src/app.py"),
-            line: 1,
-            module: "pkg".to_string(),
-            symbol: symbol.map(str::to_string),
-        };
+        let make_hit =
+            |target: &str, module: &str, symbol: Option<&str>, is_default_import: bool| {
+                ImporterHit {
+                    target: PathBuf::from(target),
+                    caller: PathBuf::from("src/app.py"),
+                    line: 1,
+                    module: module.to_string(),
+                    symbol: symbol.map(str::to_string),
+                    is_default_import,
+                }
+            };
         assert!(is_matching_symbol_hit(
-            &make_hit("pkg/auth.py", None),
+            &make_hit("pkg/auth.py", "pkg", None, false),
             &requested
         ));
         assert!(is_matching_symbol_hit(
-            &make_hit("pkg/auth.py", Some("*")),
+            &make_hit("pkg/auth.py", "pkg", Some("*"), false),
             &requested
         ));
         assert!(is_matching_symbol_hit(
-            &make_hit("pkg/auth.py", Some("login")),
+            &make_hit("pkg/auth.py", "pkg", Some("login"), false),
             &requested
         ));
         assert!(is_matching_symbol_hit(
-            &make_hit("pkg/auth.py", Some("auth")),
+            &make_hit("pkg/auth.py", "pkg", Some("auth"), false),
             &requested
         ));
         assert!(is_matching_symbol_hit(
-            &make_hit("pkg/auth/__init__.py", Some("auth")),
+            &make_hit("pkg/auth/__init__.py", "pkg", Some("auth"), false),
+            &requested
+        ));
+        assert!(is_matching_symbol_hit(
+            &make_hit("src/auth.ts", "./auth", Some("myAlias"), true),
+            &requested
+        ));
+        assert!(is_matching_symbol_hit(
+            &make_hit("src/auth.ts", "./auth", Some("default"), false),
             &requested
         ));
         assert!(!is_matching_symbol_hit(
-            &make_hit("pkg/auth.py", Some("logout")),
+            &make_hit("pkg/auth.py", "pkg", Some("logout"), false),
             &requested
+        ));
+    }
+
+    #[test]
+    fn matches_rust_nested_path_segments_when_filtering_symbols() {
+        let make_hit = |target: &str, module: &str, symbol: Option<&str>| ImporterHit {
+            target: PathBuf::from(target),
+            caller: PathBuf::from("src/app.rs"),
+            line: 1,
+            module: module.to_string(),
+            symbol: symbol.map(str::to_string),
+            is_default_import: false,
+        };
+        let rust_requested: HashSet<&str> = ["AuthMode"].into_iter().collect();
+        assert!(is_matching_symbol_hit(
+            &make_hit("src/mode.rs", "crate::mode::AuthMode", Some("Strict")),
+            &rust_requested
+        ));
+        assert!(is_matching_symbol_hit(
+            &make_hit("src/lib.rs", "crate::AuthMode", Some("Strict")),
+            &rust_requested
+        ));
+        assert!(is_matching_symbol_hit(
+            &make_hit("src/mode/mod.rs", "super::AuthMode", Some("Strict")),
+            &rust_requested
+        ));
+        assert!(!is_matching_symbol_hit(
+            &make_hit("src/mode.rs", "crate::mode", Some("other_fn")),
+            &rust_requested
+        ));
+        assert!(!is_matching_symbol_hit(
+            &make_hit("src/lib.rs", "crate", Some("other_fn")),
+            &rust_requested
         ));
     }
 }

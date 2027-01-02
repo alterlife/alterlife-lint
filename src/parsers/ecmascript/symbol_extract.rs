@@ -75,7 +75,7 @@ fn append_clause_child(child: Node<'_>, module: &str, line: usize, sink: &mut In
     match child.kind() {
         "identifier" => {
             if let Some(name) = node_text(child, sink.bytes) {
-                sink.push_import(module.to_string(), Some(name.to_string()), line);
+                sink.push_default_import(module.to_string(), name.to_string(), line);
             }
         }
         "namespace_import" => sink.push_import(module.to_string(), None, line),

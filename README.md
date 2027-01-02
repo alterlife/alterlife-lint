@@ -141,7 +141,7 @@ alterlife-lint find-importers --root . --config alterlife-lint.toml --symbol ver
 ]
 ```
 
-Pass repeatable `--symbol <NAME>` flags to filter hits to imports matching any requested symbol while keeping whole-module, wildcard, and target module-stem imports (such as `from pkg import auth` or `use crate::auth`). Caller `is_test` uses default test globs plus `alterlife-lint.toml` or `--config` `test_scope` overrides.
+Pass repeatable `--symbol <NAME>` flags to filter hits to imports matching any requested symbol while keeping whole-module, wildcard, ECMAScript default, target module-stem (such as `from pkg import auth` or `use crate::auth`), and Rust nested-path imports (such as `use crate::mode::AuthMode::Strict` when filtering `--symbol AuthMode`). Caller `is_test` uses default test globs plus `alterlife-lint.toml` or `--config` `test_scope` overrides.
 
 Prints `[]` with exit code `0` when no importers match. Exits `2` for a missing or non-directory `--root`, an invalid `--config`, an empty `--symbol`, or a missing, non-file, or outside-root target. Respects `.gitignore` and default ignored directories (not `alterlife-lint.toml` `ignores`), and excludes other passed target files from the results.
 
@@ -203,7 +203,7 @@ Pin both the action ref and `version` tag for repeatable CI builds.
 
 ## Configuration (`alterlife-lint.toml`)
 
-`lint` auto-discovers `alterlife-lint.toml` in ancestor directories or reads `--config`. Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
+`lint`, `index`, and `find-importers` auto-discover `alterlife-lint.toml` in ancestor directories or read `--config` (`index` and `find-importers` apply `[[config]]` `test_scope` overrides only, not `ignores` or lint rules). Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
 
 Override rules or allowlist repo conventions in `alterlife-lint.toml` (full rule list and details in [docs/rules.md](docs/rules.md)):
 
@@ -292,12 +292,12 @@ Globs in `ignores`, `[[config]].files`, and `[[custom_rules]].files` match relat
 
 ```mermaid
 flowchart LR
-    Config["Load config (lint only)"] --> Walk["Discover files"]
+    Config["Load config (lint, index, find-importers)"] --> Walk["Discover files"]
     Walk --> LintFiles["File checks + custom regex"]
     LintFiles --> Parse["Parse source units (Tree-sitter)"]
     Parse --> AstRules["AST rule checks"]
     AstRules --> Report["stderr text / stdout JSON"]
-    Walk --> IndexParse["Parse code files only"]
+    Walk --> IndexParse["Parse code files + test_scope"]
     IndexParse --> IndexOut["stdout JSON"]
 ```
 

@@ -220,7 +220,7 @@ fn extract_unit_entries(
     unit: &SourceUnit,
     is_test: bool,
 ) -> (Vec<ImportOutput>, Vec<SymbolOutput>) {
-    let mut sink = IndexSink::with_test_scope(unit.code.as_bytes(), unit.line_offset, is_test);
+    let mut sink = IndexSink::for_index(unit.code.as_bytes(), unit.line_offset, is_test);
     extractor.extract_ast(root, &mut sink);
     let imports = sink.imports.into_iter().map(ImportOutput::from).collect();
     let symbols = sink.symbols.into_iter().map(SymbolOutput::from).collect();

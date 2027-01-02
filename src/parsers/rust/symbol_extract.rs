@@ -234,5 +234,6 @@ pub const LIMIT: usize = 8;
             .iter()
             .any(|import_entry| import_entry.module == "inner"));
         assert_eq!(sink.symbols.len(), 6);
+        assert!(sink.symbols.iter().all(|symbol| symbol.ast_hash.is_empty()));
     }
 }

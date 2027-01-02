@@ -231,7 +231,7 @@ pub fn hash_ast_node_into(
         return;
     }
     hash_tagged_bytes(hasher, b'(', node.kind().as_bytes());
-    if node.child_count() == 0 {
+    if node.child_count() == 0 || is_opaque_text_node(node.kind()) {
         if node.parent().is_some() {
             let text = node.utf8_text(bytes).unwrap_or("");
             if !text.is_empty() {
@@ -245,6 +245,13 @@ pub fn hash_ast_node_into(
         }
     }
     hasher.update(b")");
+}
+
+fn is_opaque_text_node(kind: &str) -> bool {
+    matches!(
+        kind,
+        "string_content" | "string_fragment" | "template_chars" | "regex_pattern"
+    )
 }
 
 fn is_skipped_rust_test_node(node: Node<'_>, bytes: &[u8]) -> bool {
@@ -384,6 +391,54 @@ mod tests {
             hash_ast_node(
                 parse_source(&RUST, sibling).unwrap().root_node(),
                 sibling.as_bytes(),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn hashes_python_strings_with_escapes_fstrings_and_continuations_distinctly() {
+        let cases = [
+            (
+                "query = \"SELECT * FROM users\\nWHERE id = 1\"\n",
+                "query = \"\\n\"\n",
+            ),
+            (
+                "msg = f\"hello\\n{user}\"\n",
+                "msg = f\"goodbye\\n{user}\"\n",
+            ),
+            ("msg = f\"hello {{name}}\"\n", "msg = f\"other {{name}}\"\n"),
+            (
+                "raw = b\"alpha\\x00beta\"\n",
+                "raw = b\"gamma\\x00delta\"\n",
+            ),
+            ("text = \"abc\\\ndef\"\n", "text = \"xyz\\\ndef\"\n"),
+        ];
+        for (left, right) in cases {
+            let left_hash = hash_ast_node(
+                parse_source(&PYTHON, left).unwrap().root_node(),
+                left.as_bytes(),
+                false,
+            );
+            let right_hash = hash_ast_node(
+                parse_source(&PYTHON, right).unwrap().root_node(),
+                right.as_bytes(),
+                false,
+            );
+            assert_ne!(left_hash, right_hash, "{left} vs {right}");
+        }
+
+        let fstring_compact = "msg = f\"hello\\n{user + 1}\"\n";
+        let fstring_spaced = "msg = f\"hello\\n{ user+1 }\"\n";
+        assert_eq!(
+            hash_ast_node(
+                parse_source(&PYTHON, fstring_compact).unwrap().root_node(),
+                fstring_compact.as_bytes(),
+                false
+            ),
+            hash_ast_node(
+                parse_source(&PYTHON, fstring_spaced).unwrap().root_node(),
+                fstring_spaced.as_bytes(),
                 false
             )
         );

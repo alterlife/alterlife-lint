@@ -240,6 +240,77 @@ fn filters_importers_by_symbol_fails_closed_and_tags_test_callers() {
     let _ = fs::remove_dir_all(&work_dir);
 }
 
+fn write_default_and_nested_fixture(work_dir: &Path) {
+    fs::create_dir_all(work_dir.join("src")).unwrap();
+    fs::write(
+        work_dir.join("src/auth.ts"),
+        "export default function verifyToken() { return true; }\nexport function other() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/default_caller.ts"),
+        "import myVerifier from './auth';\nmyVerifier();\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/named_default_caller.ts"),
+        "import { default as check } from './auth';\ncheck();\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/other_caller.ts"),
+        "import { other } from './auth';\nother();\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/mode.rs"),
+        "pub enum AuthMode { Strict }\npub fn unused_helper() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/variant_caller.rs"),
+        "use crate::mode::AuthMode::Strict;\n",
+    )
+    .unwrap();
+    fs::write(
+        work_dir.join("src/helper_caller.rs"),
+        "use crate::mode::unused_helper;\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn keeps_ts_default_imports_and_rust_nested_path_imports_when_filtering_by_symbol() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-fail-closed");
+    let _ = fs::remove_dir_all(&work_dir);
+    write_default_and_nested_fixture(&work_dir);
+
+    let query_callers = |symbol: &str, target: &str| -> Vec<String> {
+        let output = Command::new(bin_path())
+            .args(["find-importers", "--root"])
+            .arg(&work_dir)
+            .args(["--symbol", symbol, target])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let hits: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+        hits.iter()
+            .map(|hit| hit["caller"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    assert_eq!(
+        query_callers("verifyToken", "src/auth.ts"),
+        vec!["src/default_caller.ts", "src/named_default_caller.ts"]
+    );
+    assert_eq!(
+        query_callers("AuthMode", "src/mode.rs"),
+        vec!["src/variant_caller.rs"]
+    );
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
+
 #[test]
 fn resolves_caller_relative_imports_and_ignores_external_stdlib_collisions() {
     let work_dir = std::env::temp_dir().join("alterlife-lint-cli-find-importers-relative");

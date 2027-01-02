@@ -104,6 +104,7 @@ mod tests {
             symbol: symbol.map(str::to_string),
             line: 1,
             is_mod_decl: false,
+            is_default_import: false,
             inline_mod_depth: 0,
         }
     }

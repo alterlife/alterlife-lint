@@ -8,6 +8,7 @@ pub struct ImportEntry {
     pub symbol: Option<String>,
     pub line: usize,
     pub is_mod_decl: bool,
+    pub is_default_import: bool,
     pub inline_mod_depth: usize,
 }
 
@@ -27,21 +28,31 @@ pub struct IndexSink<'a> {
     pub line_offset: usize,
     pub in_tests: bool,
     pub inline_mod_depth: usize,
+    compute_symbol_hashes: bool,
     pub imports: Vec<ImportEntry>,
     pub symbols: Vec<SymbolEntry>,
 }
 
 impl<'a> IndexSink<'a> {
     pub fn new(bytes: &'a [u8], line_offset: usize) -> Self {
-        Self::with_test_scope(bytes, line_offset, false)
+        Self {
+            bytes,
+            line_offset,
+            in_tests: false,
+            inline_mod_depth: 0,
+            compute_symbol_hashes: false,
+            imports: Vec::new(),
+            symbols: Vec::new(),
+        }
     }
 
-    pub fn with_test_scope(bytes: &'a [u8], line_offset: usize, in_tests: bool) -> Self {
+    pub fn for_index(bytes: &'a [u8], line_offset: usize, in_tests: bool) -> Self {
         Self {
             bytes,
             line_offset,
             in_tests,
             inline_mod_depth: 0,
+            compute_symbol_hashes: true,
             imports: Vec::new(),
             symbols: Vec::new(),
         }
@@ -53,6 +64,18 @@ impl<'a> IndexSink<'a> {
             symbol,
             line,
             is_mod_decl: false,
+            is_default_import: false,
+            inline_mod_depth: self.inline_mod_depth,
+        });
+    }
+
+    pub fn push_default_import(&mut self, module: String, symbol: String, line: usize) {
+        self.imports.push(ImportEntry {
+            module,
+            symbol: Some(symbol),
+            line,
+            is_mod_decl: false,
+            is_default_import: true,
             inline_mod_depth: self.inline_mod_depth,
         });
     }
@@ -63,18 +86,24 @@ impl<'a> IndexSink<'a> {
             symbol: None,
             line,
             is_mod_decl: true,
+            is_default_import: false,
             inline_mod_depth: self.inline_mod_depth,
         });
     }
 
     pub fn push_symbol(&mut self, node: Node<'_>, name: String, kind: &str) {
+        let ast_hash = if self.compute_symbol_hashes {
+            hash_ast_node(node, self.bytes, false)
+        } else {
+            String::new()
+        };
         self.symbols.push(SymbolEntry {
             name,
             kind: kind.to_string(),
             line: node.start_position().row + 1 + self.line_offset,
             end_line: node.end_position().row + 1 + self.line_offset,
             in_tests: self.in_tests,
-            ast_hash: hash_ast_node(node, self.bytes, false),
+            ast_hash,
         });
     }
 
