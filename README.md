@@ -208,7 +208,7 @@ Pin both the action ref and `version` tag for repeatable CI builds.
 
 ## Configuration (`alterlife-lint.toml`)
 
-`lint` and `impact` auto-discover `alterlife-lint.toml` in ancestor directories or read `--config`. Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
+`lint` and `impact` auto-discover `alterlife-lint.toml` in ancestor directories or read `--config`. `impact` uses `ignores` (for `ReferenceGraph` caller lookup), `test_scope`, and `parser` overrides. `lint` also compiles `[[custom_rules]]` regexes. Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and (for `lint`) invalid regexes exit `2`.
 
 Override rules or allowlist repo conventions in `alterlife-lint.toml` (full rule list and details in [docs/rules.md](docs/rules.md)):
 
@@ -297,7 +297,7 @@ Globs in `ignores`, `[[config]].files`, and `[[custom_rules]].files` match relat
 
 ```mermaid
 flowchart LR
-    Config["Load config (lint and impact)"] --> Walk["Discover files"]
+    Config["Load config (lint)"] --> Walk["Discover files"]
     Walk --> LintFiles["File checks + custom regex"]
     LintFiles --> Parse["Parse source units (Tree-sitter)"]
     Parse --> AstRules["AST rule checks"]

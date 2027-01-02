@@ -6,6 +6,7 @@ use crate::config::LintConfig;
 use crate::discover::importer_lookup::ImporterOutput;
 use crate::engine::FilePolicy;
 use crate::file_discovery::{normalize_match_path, read_utf8_if_text};
+use crate::parsers::embedded_scripts::is_markup_extension;
 use crate::parsers::{
     is_comment_kind, is_supported_code_file, lint_language_for, parse_source, path_extension,
     resolve_source_units, ParserKind,
@@ -229,6 +230,12 @@ fn has_matching_caller_symbol(
 }
 
 fn scan_caller_file(abs_path: &Path) -> CallerCacheEntry {
+    if is_markup_extension(&path_extension(abs_path)) {
+        return CallerCacheEntry {
+            tokens: None,
+            wildcard_reexport_lines: HashSet::new(),
+        };
+    }
     let Ok(Some(source)) = read_utf8_if_text(abs_path) else {
         return CallerCacheEntry {
             tokens: None,

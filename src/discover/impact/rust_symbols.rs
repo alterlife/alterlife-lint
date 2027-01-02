@@ -189,16 +189,15 @@ fn visit_rust_impl<'a>(
         }
         return;
     };
-    let mut extra_callers = if state.in_tests {
-        Vec::new()
-    } else {
-        inline_mod_segments(scope_prefix)
-    };
-    if let Some(node) = type_node {
-        collect_rust_type_identifiers(node, state.bytes, &mut extra_callers);
-    }
-    if let Some(node) = trait_node {
-        collect_rust_type_identifiers(node, state.bytes, &mut extra_callers);
+    let mut extra_callers = Vec::new();
+    if !state.in_tests {
+        extra_callers.extend(inline_mod_segments(scope_prefix));
+        if let Some(node) = type_node {
+            collect_rust_type_identifiers(node, state.bytes, &mut extra_callers);
+        }
+        if let Some(node) = trait_node {
+            collect_rust_type_identifiers(node, state.bytes, &mut extra_callers);
+        }
     }
     let impl_label =
         build_impl_container_label(scope_prefix, target_type.as_deref(), trait_name.as_deref());

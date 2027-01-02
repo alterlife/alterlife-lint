@@ -266,6 +266,10 @@ fn rejects_unsafe_rust_renames() {
             "pub fn match_to_variant(opt: Option<Option<usize>>) -> bool {\n    match opt {\n        Some(inner) => true,\n        _ => false,\n    }\n}\n",
             "pub fn match_to_variant(opt: Option<Option<usize>>) -> bool {\n    match opt {\n        Some(None) => true,\n        _ => false,\n    }\n}\n",
         ),
+        (
+            "pub fn let_else_to_variant(opt: Option<Option<usize>>) -> bool {\n    let Some(inner) = opt else { return false; };\n    let _ = inner;\n    true\n}\n",
+            "pub fn let_else_to_variant(opt: Option<Option<usize>>) -> bool {\n    let Some(None) = opt else { return false; };\n    let _ = None;\n    true\n}\n",
+        ),
     ];
     for (before, after) in cases {
         assert!(!is_rename(ParserKind::Rust, before, after), "{before}");

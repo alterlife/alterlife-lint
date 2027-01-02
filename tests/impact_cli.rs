@@ -747,3 +747,36 @@ fn resolves_rust_generic_impl_trait_arg_callers() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn keeps_markup_namespace_caller_referencing_changed_symbol_in_template() {
+    let repo = init_git_repo("markup-ns-caller");
+    write_repo_file(
+        &repo,
+        "src/auth.ts",
+        b"export function verifyToken() { return true; }\n",
+    );
+    write_repo_file(
+        &repo,
+        "pages/home.astro",
+        b"---\nimport * as auth from '../src/auth';\n---\n<p>{auth.verifyToken()}</p>\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "src/auth.ts",
+        b"export function verifyToken() { return false; }\n",
+    );
+    let head = commit_all(&repo, "update verifyToken");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    let impacted = report["impacted_files"].as_array().unwrap();
+    assert!(impacted.iter().any(|entry| {
+        entry["path"] == "pages/home.astro"
+            && entry["role"] == "caller"
+            && entry["reason"] == "imports_changed_symbol"
+    }));
+
+    let _ = fs::remove_dir_all(&repo);
+}

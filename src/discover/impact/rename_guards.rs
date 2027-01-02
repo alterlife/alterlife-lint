@@ -57,11 +57,11 @@ pub fn is_rust_pattern_variant_candidate(kind: ParserKind, node: Node<'_>, text:
     }
     let mut current = node;
     while let Some(parent) = current.parent() {
-        if matches!(parent.kind(), "match_pattern" | "let_condition") {
+        if matches!(
+            parent.kind(),
+            "match_pattern" | "let_condition" | "let_declaration" | "for_expression"
+        ) {
             return true;
-        }
-        if matches!(parent.kind(), "let_declaration" | "for_expression") {
-            return false;
         }
         current = parent;
     }
