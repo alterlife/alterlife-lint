@@ -36,12 +36,11 @@ pub fn resolve_off_diff_callers(
         return Ok((Vec::new(), Vec::new()));
     }
     let graph = ReferenceGraph::build(canonical_root, &config.excludes)?;
-    let lookup_sets = build_lookup_sets(&graph, targets);
+    let lookup_sets = build_lookup_sets(targets);
     if lookup_sets.target_paths.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let raw_hits = graph
-        .find_importers_for_relative_paths(&lookup_sets.target_paths, &lookup_sets.virtual_files);
+    let raw_hits = graph.find_importers_for_relative_paths(&lookup_sets.target_paths);
     let mut cache: HashMap<PathBuf, CallerCacheEntry> = HashMap::new();
     let mut kept_hits = Vec::new();
     let mut caller_reasons: BTreeMap<PathBuf, &'static str> = BTreeMap::new();
@@ -66,13 +65,11 @@ pub fn resolve_off_diff_callers(
 
 struct LookupSets {
     target_paths: HashSet<PathBuf>,
-    virtual_files: HashSet<PathBuf>,
     target_filters: HashMap<PathBuf, Option<HashSet<String>>>,
 }
 
-fn build_lookup_sets(graph: &ReferenceGraph, targets: &[CallerLookupTarget]) -> LookupSets {
+fn build_lookup_sets(targets: &[CallerLookupTarget]) -> LookupSets {
     let mut target_paths = HashSet::new();
-    let mut virtual_files = HashSet::new();
     let mut target_filters: HashMap<PathBuf, Option<HashSet<String>>> = HashMap::new();
     for target in targets {
         for lookup_path in &target.lookup_paths {
@@ -80,9 +77,6 @@ fn build_lookup_sets(graph: &ReferenceGraph, targets: &[CallerLookupTarget]) -> 
                 continue;
             }
             target_paths.insert(lookup_path.clone());
-            if !graph.has_tracked_file(lookup_path) {
-                virtual_files.insert(lookup_path.clone());
-            }
             merge_target_filter(
                 &mut target_filters,
                 lookup_path.clone(),
@@ -92,7 +86,6 @@ fn build_lookup_sets(graph: &ReferenceGraph, targets: &[CallerLookupTarget]) -> 
     }
     LookupSets {
         target_paths,
-        virtual_files,
         target_filters,
     }
 }

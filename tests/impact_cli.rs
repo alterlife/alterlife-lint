@@ -248,7 +248,7 @@ fn tracks_rust_impl_callers_and_inline_cfg_test_modules() {
 }
 
 #[test]
-fn handles_test_globs_config_overrides_and_prod_caller_of_test_helper() {
+fn applies_test_globs_config_overrides_and_surfaces_prod_callers_of_test_helpers() {
     let repo = init_git_repo("test-globs");
     write_repo_file(
         &repo,
@@ -477,8 +477,8 @@ fn exits_two_for_invalid_git_refs_non_git_root_and_conflicting_flags() {
 }
 
 #[test]
-fn handles_subdirectory_root_module_level_edits_and_svelte_scripts() {
-    let repo = init_git_repo("subdir-module-svelte");
+fn scopes_diff_to_subdirectory_root_and_flags_module_level_edits() {
+    let repo = init_git_repo("subdir-root-module");
     write_repo_file(&repo, "outside.py", b"def outside():\n    return 1\n");
     write_repo_file(
         &repo,
@@ -490,11 +490,6 @@ fn handles_subdirectory_root_module_level_edits_and_svelte_scripts() {
         "pkg/src/user.py",
         b"from src.cfg import get_limit\nget_limit()\n",
     );
-    write_repo_file(
-        &repo,
-        "pkg/ui/Modal.svelte",
-        b"<script lang=\"ts\">\nconst label = 'ok';\n</script>\n<div>{label}</div>\n",
-    );
     let base = commit_all(&repo, "initial");
 
     write_repo_file(&repo, "outside.py", b"def outside():\n    return 2\n");
@@ -503,12 +498,7 @@ fn handles_subdirectory_root_module_level_edits_and_svelte_scripts() {
         "pkg/src/cfg.py",
         b"LIMIT = 20\ndef get_limit():\n    return LIMIT\n",
     );
-    write_repo_file(
-        &repo,
-        "pkg/ui/Modal.svelte",
-        b"<script lang=\"ts\">\n// comment only\nconst label = 'ok';\n</script>\n<div>{label}</div>\n",
-    );
-    let head = commit_all(&repo, "module const and svelte comment");
+    let head = commit_all(&repo, "module const edit");
 
     let report = run_impact_json(&repo.join("pkg"), &["--base", &base, "--head", &head]);
     assert_eq!(
@@ -518,10 +508,48 @@ fn handles_subdirectory_root_module_level_edits_and_svelte_scripts() {
             { "path": "src/user.py", "role": "caller", "reason": "imports_modified_file", "is_test": false }
         ])
     );
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn ignores_svelte_script_comments_and_flags_script_dialect_changes_as_ast_changed() {
+    let repo = init_git_repo("svelte-scripts");
+    write_repo_file(
+        &repo,
+        "ui/Modal.svelte",
+        b"<script lang=\"ts\">\nconst label = 'ok';\n</script>\n<div>{label}</div>\n",
+    );
+    write_repo_file(
+        &repo,
+        "ui/View.svelte",
+        b"<script>\nconst count = 1;\n</script>\n<p>{count}</p>\n",
+    );
+    let base = commit_all(&repo, "initial");
+
+    write_repo_file(
+        &repo,
+        "ui/Modal.svelte",
+        b"<script lang=\"ts\">\n// comment only\nconst label = 'ok';\n</script>\n<div>{label}</div>\n",
+    );
+    write_repo_file(
+        &repo,
+        "ui/View.svelte",
+        b"<script lang=\"ts\">\nconst count: number = 1;\n</script>\n<p>{count}</p>\n",
+    );
+    let head = commit_all(&repo, "svelte comment and dialect switch");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
     assert_eq!(
         report["non_impacted_files"],
         serde_json::json!([
             { "path": "ui/Modal.svelte", "reason": "comments_or_formatting" }
+        ])
+    );
+    assert_eq!(
+        report["impacted_files"],
+        serde_json::json!([
+            { "path": "ui/View.svelte", "role": "modified", "reason": "ast_changed", "is_test": false }
         ])
     );
 
@@ -595,18 +623,13 @@ fn detects_module_imports_export_aliases_and_comment_edited_callers() {
 }
 
 #[test]
-fn detects_inline_mod_header_changes_and_semantic_commas() {
-    let repo = init_git_repo("mod-header-commas");
+fn detects_semantic_trailing_commas_in_js_sparse_arrays_and_python_subscripts() {
+    let repo = init_git_repo("semantic-commas");
     write_repo_file(&repo, "src/sparse.js", b"export const items = [];\n");
     write_repo_file(
         &repo,
         "src/sub.py",
         b"def read(holder, key):\n    return holder[key]\n",
-    );
-    write_repo_file(
-        &repo,
-        "src/mod_vis.rs",
-        b"mod inner { pub fn ping() {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert!(true); }\n}\n",
     );
     let base = commit_all(&repo, "initial");
 
@@ -616,24 +639,44 @@ fn detects_inline_mod_header_changes_and_semantic_commas() {
         "src/sub.py",
         b"def read(holder, key):\n    return holder[key,]\n",
     );
+    let head = commit_all(&repo, "semantic comma edits");
+
+    let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
+    assert_eq!(
+        report["impacted_files"],
+        serde_json::json!([
+            { "path": "src/sparse.js", "role": "modified", "reason": "ast_changed", "is_test": false },
+            { "path": "src/sub.py", "role": "modified", "reason": "ast_changed", "is_test": false }
+        ])
+    );
+
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn flags_rust_inline_mod_visibility_change_as_non_test_even_with_cfg_test_edits() {
+    let repo = init_git_repo("rust-inline-mod-vis");
+    write_repo_file(
+        &repo,
+        "src/mod_vis.rs",
+        b"mod inner { pub fn ping() {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert!(true); }\n}\n",
+    );
+    let base = commit_all(&repo, "initial");
+
     write_repo_file(
         &repo,
         "src/mod_vis.rs",
         b"pub mod inner { pub fn ping() {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert_eq!(1, 1); }\n}\n",
     );
-    let head = commit_all(&repo, "header and semantic comma edits");
+    let head = commit_all(&repo, "expose inline mod");
 
     let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
-    let impacted = report["impacted_files"].as_array().unwrap();
-    assert!(impacted
-        .iter()
-        .any(|entry| entry["path"] == "src/sparse.js" && entry["reason"] == "ast_changed"));
-    assert!(impacted
-        .iter()
-        .any(|entry| entry["path"] == "src/sub.py" && entry["reason"] == "ast_changed"));
-    assert!(impacted
-        .iter()
-        .any(|entry| entry["path"] == "src/mod_vis.rs" && entry["is_test"] == false));
+    assert_eq!(
+        report["impacted_files"],
+        serde_json::json!([
+            { "path": "src/mod_vis.rs", "role": "modified", "reason": "ast_changed", "is_test": false }
+        ])
+    );
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -666,11 +709,6 @@ fn resolves_rust_inline_mod_enum_variant_and_inline_test_edited_callers() {
         "src/variant_caller.rs",
         b"use crate::auth::AuthState::Valid;\npub fn ok() -> crate::auth::AuthState { Valid }\n",
     );
-    write_repo_file(
-        &repo,
-        "ui/View.svelte",
-        b"<script>\nconst count = 1;\n</script>\n<p>{count}</p>\n",
-    );
     let base = commit_all(&repo, "initial");
 
     write_repo_file(
@@ -683,12 +721,7 @@ fn resolves_rust_inline_mod_enum_variant_and_inline_test_edited_callers() {
         "src/mod_caller.rs",
         b"use crate::auth::nested;\npub fn run() -> bool { nested::verify() }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() { assert_eq!(super::run(), true); }\n}\n",
     );
-    write_repo_file(
-        &repo,
-        "ui/View.svelte",
-        b"<script lang=\"ts\">\nconst count: number = 1;\n</script>\n<p>{count}</p>\n",
-    );
-    let head = commit_all(&repo, "update rust inline mod and svelte lang");
+    let head = commit_all(&repo, "update rust inline mod and enum");
 
     let report = run_impact_json(&repo, &["--base", &base, "--head", &head]);
     let impacted = report["impacted_files"].as_array().unwrap();
@@ -702,9 +735,6 @@ fn resolves_rust_inline_mod_enum_variant_and_inline_test_edited_callers() {
             && entry["role"] == "caller"
             && entry["reason"] == "imports_changed_symbol"
     }));
-    assert!(impacted
-        .iter()
-        .any(|entry| entry["path"] == "ui/View.svelte" && entry["reason"] == "ast_changed"));
 
     let _ = fs::remove_dir_all(&repo);
 }

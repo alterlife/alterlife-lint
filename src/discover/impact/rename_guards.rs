@@ -15,6 +15,7 @@ pub fn is_rename_scope_function(kind: ParserKind, node_kind: &str) -> bool {
             "function_declaration"
                 | "generator_function_declaration"
                 | "function_expression"
+                | "generator_function"
                 | "arrow_function"
                 | "method_definition"
         ),
@@ -28,6 +29,11 @@ pub fn is_strict_nested_container(node_kind: &str) -> bool {
         "class_definition"
             | "class_declaration"
             | "class"
+            | "case_pattern"
+            | "decorator"
+            | "attribute_item"
+            | "inner_attribute_item"
+            | "macro_definition"
             | "function_item"
             | "impl_item"
             | "const_item"
@@ -119,7 +125,7 @@ fn is_python_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
     match parent.kind() {
         "attribute" => is_field(parent, "attribute", node),
         "keyword_argument" => is_field(parent, "name", node),
-        "lambda_parameters" => true,
+        "lambda_parameters" | "keyword_pattern" | "dotted_name" => true,
         _ => false,
     }
 }
@@ -150,7 +156,7 @@ fn is_script_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
         | "jsx_attribute"
         | "labeled_statement" => true,
         "arrow_function" => is_field(parent, "parameter", node),
-        "function_expression" => is_field(parent, "name", node),
+        "function_expression" | "generator_function" => is_field(parent, "name", node),
         _ => false,
     }
 }
@@ -159,11 +165,17 @@ fn is_rust_forbidden_position(node: Node<'_>, parent: Node<'_>) -> bool {
     match parent.kind() {
         "field_expression" | "field_initializer" => is_field(parent, "field", node),
         "field_pattern" => is_field(parent, "name", node),
+        "tuple_struct_pattern" => is_field(parent, "type", node),
         "shorthand_field_initializer"
         | "shorthand_field_identifier"
         | "scoped_identifier"
         | "scoped_type_identifier"
-        | "closure_parameters" => true,
+        | "closure_parameters"
+        | "attribute"
+        | "token_tree"
+        | "lifetime"
+        | "label"
+        | "range_pattern" => true,
         _ => false,
     }
 }

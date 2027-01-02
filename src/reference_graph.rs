@@ -284,20 +284,19 @@ impl ReferenceGraph {
                 target_set.insert(relative);
             }
         }
-        Ok(self.collect_sorted_hits(&target_set, &HashSet::new()))
+        Ok(self.collect_sorted_hits(&target_set))
     }
 
     pub fn find_importers_for_relative_paths(
         &self,
         target_paths: &HashSet<PathBuf>,
-        virtual_code_files: &HashSet<PathBuf>,
     ) -> Vec<ImporterHit> {
         let target_set: HashSet<PathBuf> = target_paths
             .iter()
             .filter(|path| is_supported_code_file(path))
             .cloned()
             .collect();
-        self.collect_sorted_hits(&target_set, virtual_code_files)
+        self.collect_sorted_hits(&target_set)
     }
 
     pub fn find_uncited_importers(&self, cited_files: &HashSet<PathBuf>) -> Vec<ImporterHit> {
@@ -308,7 +307,7 @@ impl ReferenceGraph {
             .collect();
         let mut deduped = Vec::new();
         let mut seen_pairs = HashSet::new();
-        for hit in self.collect_sorted_hits(&target_set, &HashSet::new()) {
+        for hit in self.collect_sorted_hits(&target_set) {
             let key = (hit.target.clone(), hit.caller.clone());
             if seen_pairs.insert(key) {
                 deduped.push(hit);
@@ -317,25 +316,24 @@ impl ReferenceGraph {
         deduped
     }
 
-    fn collect_sorted_hits(
-        &self,
-        target_set: &HashSet<PathBuf>,
-        virtual_code_files: &HashSet<PathBuf>,
-    ) -> Vec<ImporterHit> {
+    fn collect_sorted_hits(&self, target_set: &HashSet<PathBuf>) -> Vec<ImporterHit> {
         if target_set.is_empty() {
             return Vec::new();
         }
+        let has_missing_target = target_set
+            .iter()
+            .any(|target| !self.code_files.contains(target));
         let merged_code_files;
-        let code_files = if virtual_code_files.is_empty() {
-            &self.code_files
-        } else {
+        let code_files = if has_missing_target {
             merged_code_files = self
                 .code_files
                 .iter()
-                .chain(virtual_code_files.iter())
+                .chain(target_set.iter())
                 .cloned()
                 .collect();
             &merged_code_files
+        } else {
+            &self.code_files
         };
         let layout = WorkspaceLayout {
             code_files,

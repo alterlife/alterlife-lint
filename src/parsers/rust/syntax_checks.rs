@@ -162,15 +162,38 @@ pub(super) fn is_test_module(node: Node<'_>, bytes: &[u8]) -> bool {
         if sibling.kind() != "attribute_item" {
             break;
         }
-        if sibling
-            .utf8_text(bytes)
-            .is_ok_and(|text| text.contains("cfg(test)"))
-        {
+        if is_cfg_test_attribute(sibling, bytes) {
             return true;
         }
         previous = sibling.prev_sibling();
     }
     false
+}
+
+fn is_cfg_test_attribute(attribute_item: Node<'_>, bytes: &[u8]) -> bool {
+    let mut cursor = attribute_item.walk();
+    let Some(attribute) = attribute_item
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "attribute")
+    else {
+        return false;
+    };
+    let is_cfg = attribute
+        .named_child(0)
+        .and_then(|child| child.utf8_text(bytes).ok())
+        .is_some_and(|name| name == "cfg");
+    if !is_cfg {
+        return false;
+    }
+    let Some(arguments) = attribute.child_by_field_name("arguments") else {
+        return false;
+    };
+    if arguments.named_child_count() != 1 {
+        return false;
+    }
+    arguments.named_child(0).is_some_and(|child| {
+        child.kind() == "identifier" && child.utf8_text(bytes).ok() == Some("test")
+    })
 }
 
 #[cfg(test)]
@@ -188,6 +211,10 @@ pub fn check_ready(mut flag: bool) -> bool {
 }
 #[cfg(test)]
 mod unit_suite {}
+#[doc = \"Runs outside cfg(test)\"]
+mod doc_prod {}
+#[cfg(any(feature = \"prod\", cfg(test)))]
+mod composite_prod {}
 ";
         let tree = parse_source(&RUST, source).unwrap();
         let bytes = source.as_bytes();

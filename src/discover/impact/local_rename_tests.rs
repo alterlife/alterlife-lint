@@ -105,6 +105,10 @@ fn rejects_unsafe_python_renames() {
             "def multi_comp(matrix):\n    return [cell for row in matrix[:len(matrix)] for len in row]\n",
             "def multi_comp(matrix):\n    return [cell for row in matrix[:elem(matrix)] for elem in row]\n",
         ),
+        (
+            "def check_point(point):\n    coord = 1\n    match point:\n        case Point(coord=1):\n            return coord\n    return 0\n",
+            "def check_point(point):\n    axis = 1\n    match point:\n        case Point(axis=1):\n            return axis\n    return 0\n",
+        ),
     ];
     for (before, after) in cases {
         assert!(!is_rename(ParserKind::Python, before, after), "{before}");
@@ -169,6 +173,14 @@ fn rejects_unsafe_script_renames() {
         (
             "export function make() {\n  const fnVal = function namedFn() { return 1; };\n  return fnVal;\n}\n",
             "export function make() {\n  const fnVal = function renamedFn() { return 1; };\n  return fnVal;\n}\n",
+        ),
+        (
+            "export function makeGen() {\n  const gen = 1;\n  const iter = function* gen() { yield 1; };\n  return [gen, iter];\n}\n",
+            "export function makeGen() {\n  const seq = 1;\n  const iter = function* seq() { yield 1; };\n  return [seq, iter];\n}\n",
+        ),
+        (
+            "export function genVarShadow() {\n  const iter = function* () { var Error = 1; yield Error; };\n  if (!iter) throw new Error('missing');\n}\n",
+            "export function genVarShadow() {\n  const iter = function* () { var Code = 1; yield Code; };\n  if (!iter) throw new Code('missing');\n}\n",
         ),
     ];
     for (before, after) in ts_cases {
@@ -269,6 +281,10 @@ fn rejects_unsafe_rust_renames() {
         (
             "pub fn let_else_to_variant(opt: Option<Option<usize>>) -> bool {\n    let Some(inner) = opt else { return false; };\n    let _ = inner;\n    true\n}\n",
             "pub fn let_else_to_variant(opt: Option<Option<usize>>) -> bool {\n    let Some(None) = opt else { return false; };\n    let _ = None;\n    true\n}\n",
+        ),
+        (
+            "pub fn attr_rename() -> usize {\n    let allow = 1;\n    #[allow(unused)]\n    let kept = allow;\n    kept\n}\n",
+            "pub fn attr_rename() -> usize {\n    let cfg = 1;\n    #[cfg(unused)]\n    let kept = cfg;\n    kept\n}\n",
         ),
     ];
     for (before, after) in cases {
