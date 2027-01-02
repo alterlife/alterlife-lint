@@ -203,7 +203,7 @@ Pin both the action ref and `version` tag for repeatable CI builds.
 
 ## Configuration (`alterlife-lint.toml`)
 
-`lint`, `index`, and `find-importers` auto-discover `alterlife-lint.toml` in ancestor directories or read `--config` (`index` and `find-importers` apply `[[config]]` `test_scope` overrides only, not `ignores` or lint rules). Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, invalid TOML, and invalid regexes exit `2`.
+`lint`, `index`, and `find-importers` auto-discover `alterlife-lint.toml` in ancestor directories or read `--config` (`index` and `find-importers` apply `[[config]]` `test_scope` overrides only, not `ignores`, lint rules, or `[[custom_rules]]`). Unknown keys, unknown rule IDs, unknown presets, unknown parsers, circular `extends`, invalid globs, and invalid TOML exit `2`. Invalid `[[custom_rules]]` regexes exit `2` during `lint`.
 
 Override rules or allowlist repo conventions in `alterlife-lint.toml` (full rule list and details in [docs/rules.md](docs/rules.md)):
 

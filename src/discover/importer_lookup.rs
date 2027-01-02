@@ -45,7 +45,7 @@ pub fn run_find_importers(
     validate_symbol_filters(symbols)?;
     let canonical_root = canonicalize_root(root)?;
     let config = load_policy_config(
-        Some(&canonical_root),
+        Some(canonical_root.clone()),
         config_path,
         std::slice::from_ref(&canonical_root),
     )?;

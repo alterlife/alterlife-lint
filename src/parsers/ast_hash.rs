@@ -301,7 +301,7 @@ pub fn hash_ast_node_into(
         return;
     }
     hash_tagged_bytes(hasher, b'(', node.kind().as_bytes());
-    if node.child_count() == 0 || is_opaque_text_node(node.kind()) {
+    if node.child_count() == 0 {
         if node.parent().is_some() {
             let text = node.utf8_text(bytes).unwrap_or("");
             if !text.is_empty() {
@@ -309,18 +309,57 @@ pub fn hash_ast_node_into(
             }
         }
     } else {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            hash_ast_node_into(child, bytes, skip_rust_tests, hasher);
-        }
+        hash_node_children_with_gaps(node, bytes, skip_rust_tests, hasher);
     }
     hasher.update(b")");
 }
 
-fn is_opaque_text_node(kind: &str) -> bool {
+fn hash_node_children_with_gaps(
+    node: Node<'_>,
+    bytes: &[u8],
+    skip_rust_tests: bool,
+    hasher: &mut Sha256,
+) {
+    let verbatim_gaps = is_whitespace_sensitive_node(node.kind());
+    let mut cursor_byte = node.start_byte();
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.start_byte() > cursor_byte {
+            if let Some(gap) = bytes.get(cursor_byte..child.start_byte()) {
+                hash_gap_bytes(hasher, gap, verbatim_gaps);
+            }
+        }
+        cursor_byte = cursor_byte.max(child.end_byte());
+        hash_ast_node_into(child, bytes, skip_rust_tests, hasher);
+    }
+    if node.end_byte() > cursor_byte {
+        if let Some(gap) = bytes.get(cursor_byte..node.end_byte()) {
+            hash_gap_bytes(hasher, gap, verbatim_gaps);
+        }
+    }
+}
+
+fn hash_gap_bytes(hasher: &mut Sha256, gap: &[u8], verbatim: bool) {
+    if verbatim {
+        hash_tagged_bytes(hasher, b'=', gap);
+        return;
+    }
+    for segment in gap
+        .split(u8::is_ascii_whitespace)
+        .filter(|slice| !slice.is_empty())
+    {
+        hash_tagged_bytes(hasher, b'=', segment);
+    }
+}
+
+fn is_whitespace_sensitive_node(kind: &str) -> bool {
     matches!(
         kind,
-        "string_content" | "string_fragment" | "template_chars" | "regex_pattern"
+        "string_content"
+            | "string_fragment"
+            | "template_chars"
+            | "regex_pattern"
+            | "format_specifier"
     )
 }
 
@@ -329,188 +368,5 @@ fn is_skipped_rust_test_node(node: Node<'_>, bytes: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::parsers::ecmascript::TYPESCRIPT;
-    use crate::parsers::parse_source;
-    use crate::parsers::python::PYTHON;
-    use crate::parsers::rust::RUST;
-
-    #[test]
-    fn matches_nist_sha256_vectors() {
-        let empty = Sha256::new().finalize_hex();
-        assert_eq!(
-            empty,
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-
-        let mut abc = Sha256::new();
-        abc.update(b"abc");
-        assert_eq!(
-            abc.finalize_hex(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-
-        let mut multi_block = Sha256::new();
-        multi_block.update(b"abcdbcdecdefdefgefghfghighij");
-        multi_block.update(b"hijkijkljklmklmnlmnomnopnopq");
-        assert_eq!(
-            multi_block.finalize_hex(),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-    }
-
-    #[test]
-    fn ignores_comments_and_whitespace_across_languages() {
-        let py_base = "def add(left, right):\n    return left + right\n";
-        let py_formatted =
-            "# header\ndef add(left,  right):\n    # body\n    return left+right\n\n";
-        let py_changed = "def add(left, right):\n    return left - right\n";
-        assert_eq!(
-            hash_ast_node(
-                parse_source(&PYTHON, py_base).unwrap().root_node(),
-                py_base.as_bytes(),
-                false
-            ),
-            hash_ast_node(
-                parse_source(&PYTHON, py_formatted).unwrap().root_node(),
-                py_formatted.as_bytes(),
-                false
-            )
-        );
-        assert_ne!(
-            hash_ast_node(
-                parse_source(&PYTHON, py_base).unwrap().root_node(),
-                py_base.as_bytes(),
-                false
-            ),
-            hash_ast_node(
-                parse_source(&PYTHON, py_changed).unwrap().root_node(),
-                py_changed.as_bytes(),
-                false
-            )
-        );
-
-        let ts_base = "export function calc(num: number): number { return num + 1; }\n";
-        let ts_formatted =
-            "// comment\nexport function calc(\n  num: number\n): number {\n  /* inner */\n  return num+1;\n}\n";
-        assert_eq!(
-            hash_ast_node(
-                parse_source(&TYPESCRIPT, ts_base).unwrap().root_node(),
-                ts_base.as_bytes(),
-                false
-            ),
-            hash_ast_node(
-                parse_source(&TYPESCRIPT, ts_formatted).unwrap().root_node(),
-                ts_formatted.as_bytes(),
-                false
-            )
-        );
-
-        let rs_base = "pub fn calc(num: i32) -> i32 { num + 1 }\n";
-        let rs_formatted =
-            "/// doc\npub fn calc(num: i32) -> i32 {\n    /* note */\n    num+1\n}\n";
-        assert_eq!(
-            hash_ast_node(
-                parse_source(&RUST, rs_base).unwrap().root_node(),
-                rs_base.as_bytes(),
-                false
-            ),
-            hash_ast_node(
-                parse_source(&RUST, rs_formatted).unwrap().root_node(),
-                rs_formatted.as_bytes(),
-                false
-            )
-        );
-    }
-
-    #[test]
-    fn hashes_empty_whitespace_and_comment_only_files_identically() {
-        let empty = "";
-        let whitespace = "   \n\t\n  ";
-        let comment_only = "// comment only\n/* block */\n";
-        let empty_hash = hash_ast_node(
-            parse_source(&RUST, empty).unwrap().root_node(),
-            empty.as_bytes(),
-            false,
-        );
-        let whitespace_hash = hash_ast_node(
-            parse_source(&RUST, whitespace).unwrap().root_node(),
-            whitespace.as_bytes(),
-            false,
-        );
-        let comment_hash = hash_ast_node(
-            parse_source(&RUST, comment_only).unwrap().root_node(),
-            comment_only.as_bytes(),
-            false,
-        );
-        assert_eq!(empty_hash, whitespace_hash);
-        assert_eq!(empty_hash, comment_hash);
-    }
-
-    #[test]
-    fn distinguishes_nested_vs_sibling_tree_structure() {
-        let nested = "fn run() { if a { if b {} } }\n";
-        let sibling = "fn run() { if a {} if b {} }\n";
-        assert_ne!(
-            hash_ast_node(
-                parse_source(&RUST, nested).unwrap().root_node(),
-                nested.as_bytes(),
-                false
-            ),
-            hash_ast_node(
-                parse_source(&RUST, sibling).unwrap().root_node(),
-                sibling.as_bytes(),
-                false
-            )
-        );
-    }
-
-    #[test]
-    fn hashes_python_strings_with_escapes_fstrings_and_continuations_distinctly() {
-        let cases = [
-            (
-                "query = \"SELECT * FROM users\\nWHERE id = 1\"\n",
-                "query = \"\\n\"\n",
-            ),
-            (
-                "msg = f\"hello\\n{user}\"\n",
-                "msg = f\"goodbye\\n{user}\"\n",
-            ),
-            ("msg = f\"hello {{name}}\"\n", "msg = f\"other {{name}}\"\n"),
-            (
-                "raw = b\"alpha\\x00beta\"\n",
-                "raw = b\"gamma\\x00delta\"\n",
-            ),
-            ("text = \"abc\\\ndef\"\n", "text = \"xyz\\\ndef\"\n"),
-        ];
-        for (left, right) in cases {
-            let left_hash = hash_ast_node(
-                parse_source(&PYTHON, left).unwrap().root_node(),
-                left.as_bytes(),
-                false,
-            );
-            let right_hash = hash_ast_node(
-                parse_source(&PYTHON, right).unwrap().root_node(),
-                right.as_bytes(),
-                false,
-            );
-            assert_ne!(left_hash, right_hash, "{left} vs {right}");
-        }
-
-        let fstring_compact = "msg = f\"hello\\n{user + 1}\"\n";
-        let fstring_spaced = "msg = f\"hello\\n{ user+1 }\"\n";
-        assert_eq!(
-            hash_ast_node(
-                parse_source(&PYTHON, fstring_compact).unwrap().root_node(),
-                fstring_compact.as_bytes(),
-                false
-            ),
-            hash_ast_node(
-                parse_source(&PYTHON, fstring_spaced).unwrap().root_node(),
-                fstring_spaced.as_bytes(),
-                false
-            )
-        );
-    }
-}
+#[path = "ast_hash_test.rs"]
+mod tests;

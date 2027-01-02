@@ -15,6 +15,8 @@ use crate::parsers::{
     ParserKind, SourceUnit,
 };
 
+use crate::reference_graph::canonicalize_root;
+
 use super::load_policy_config;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -82,7 +84,8 @@ pub fn run_index(
     root: Option<&Path>,
     config_path: Option<&Path>,
 ) -> io::Result<String> {
-    let config = load_policy_config(root, config_path, paths)?;
+    let canonical_root = root.map(canonicalize_root).transpose()?;
+    let config = load_policy_config(canonical_root, config_path, paths)?;
     let empty_excludes = GlobSet::empty();
     let files = collect_target_files(paths, &empty_excludes, config.base_dir.as_deref())?;
     let mut analyses = Vec::new();
@@ -252,7 +255,9 @@ mod tests {
         fs::write(&notes_path, "plain notes\n").unwrap();
         fs::write(&py_file, "import sys\ndef run_job():\n    pass\n").unwrap();
 
-        let config = load_policy_config(Some(&base), None, std::slice::from_ref(&base)).unwrap();
+        let canonical_base = canonicalize_root(&base).unwrap();
+        let config =
+            load_policy_config(Some(canonical_base), None, std::slice::from_ref(&base)).unwrap();
         assert!(analyze_file(&notes_path, &config).unwrap().is_none());
         let json = run_index(std::slice::from_ref(&base), Some(&base), None).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();

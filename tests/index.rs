@@ -477,3 +477,26 @@ fn returns_exit_code_two_for_missing_index_path() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn validates_index_root_before_discovering_ancestor_configs() {
+    let work_dir = std::env::temp_dir().join("alterlife-lint-cli-index-invalid-root");
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::write(work_dir.join("alterlife-lint.toml"), "invalid = [[\n").unwrap();
+    let sample = work_dir.join("sample.rs");
+    fs::write(&sample, "pub fn ok() {}\n").unwrap();
+
+    let missing_root = work_dir.join("nonexistent-root");
+    let output = Command::new(bin_path())
+        .args(["index", "--root"])
+        .arg(&missing_root)
+        .arg(&sample)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Root path does not exist"), "{stderr}");
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
